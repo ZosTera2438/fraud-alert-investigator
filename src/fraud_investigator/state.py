@@ -47,6 +47,7 @@ class Judgement(BaseModel):
     passed: bool
     reason: str
     rubric: str = "online-v1"
+    criteria: dict[str, bool] = Field(default_factory=dict)  # judge-v3: grounded, complete, actionable
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from fraud_investigator.db import session
 from fraud_investigator.graph import InvestigationPipeline, RunBusyError
+from fraud_investigator.schemas import Finding, ReportDraft
 from fraud_investigator.settings import Settings
 
 APPROVE = {"approved": True, "approver": "ana", "note": "confirmed"}
@@ -158,6 +159,27 @@ def test_report_score_comes_from_engine_and_citations_are_grounded(settings: Set
     assert outcome.report.risk_score == outcome.context.assessment.score
     for finding in outcome.report.key_findings:
         assert set(finding.evidence_ids) <= known
+
+
+def test_finding_with_only_invented_citations_is_flagged(settings: Settings, cases: dict) -> None:
+    """Fake evidence IDs are dropped; a finding left with no real citation is flagged, not passed silently."""
+    pipeline = InvestigationPipeline(settings)
+    alert_id = cases["legit_traveller"][2]["alert_id"]
+    ctx = pipeline.start(alert_id).context
+    real = sorted(ctx.evidence.known_ids())[0]
+    ctx.draft = ReportDraft(
+        recommendation="allow",
+        confidence="high",
+        key_findings=[
+            Finding(text="Spend matches the 90-day baseline.", evidence_ids=[real, "EV-TXH-fake0001"]),
+            Finding(text="The customer called to confirm the purchase.", evidence_ids=["EV-CUS-fake0002"]),
+        ],
+        analyst_summary="Allow: spend matches the baseline.",
+    )
+    report = pipeline._finalise(ctx)
+    assert [f.evidence_ids for f in report.key_findings] == [[real], []]
+    assert any(n.startswith("uncited finding") and "called to confirm" in n for n in report.notes)
+    assert [e.name for e in ctx.guardrail_events].count("uncited_finding") == 1
 
 
 def test_audit_log_records_every_step(settings: Settings, cases: dict) -> None:

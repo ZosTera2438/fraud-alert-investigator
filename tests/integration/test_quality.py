@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
 
 import pytest
-from strands_evals.types import EvaluationOutput
 
 from fraud_investigator import experiments, quality
 from fraud_investigator.graph import InvestigationPipeline
+from fraud_investigator.judge import ClaimCheck, ItemCheck, Verdict, prompt_for, report_in
 from fraud_investigator.settings import Settings
+from fraud_investigator.state import RunContext
 from tests.conftest import write_test_registry
 
 APPROVE = {"approved": True, "approver": "ana", "note": ""}
@@ -116,35 +116,37 @@ def test_comparison_needs_two_completed_runs(lab: Settings) -> None:
 
 # ---------------------------------------------------------------- online judge
 class FakeJudge:
-    """Stands in for the judge model: records what it was shown and returns a fixed review."""
+    """Stands in for the judge model: records the prompt it was shown and returns a fixed verdict."""
 
-    def __init__(self, score: float, passed: bool) -> None:
-        self.score, self.passed = score, passed
-        self.seen: list[Any] = []
+    def __init__(self, grounded: bool = True, complete: bool = True, actionable: bool = True) -> None:
+        self.verdict = Verdict(
+            claims=[ClaimCheck(claim=0, supported=grounded, why="matches the cited evidence")],
+            acknowledgements=[ItemCheck(item=0, quote="travel notice" if complete else "")],
+            summary_facts=["score 12", "travel notice to Japan"] if actionable else [],
+        )
+        self.seen: list[str] = []
 
-    def __call__(self, rubric: str, /) -> FakeJudge:
-        assert "no answer key" in rubric.lower()
-        return self
-
-    def evaluate(self, data: Any) -> list[EvaluationOutput]:
-        self.seen.append(data)
-        return [EvaluationOutput(score=self.score, test_pass=self.passed, reason="cites the evidence it relies on")]
+    def __call__(self, prompt: str) -> Verdict:
+        self.seen.append(prompt)
+        return self.verdict
 
 
 def test_judge_reviews_a_finished_investigation(settings: Settings, cases: dict) -> None:
     alert_id = cases["legit_traveller"][0]["alert_id"]
     InvestigationPipeline(settings).start(alert_id)
-    judge = FakeJudge(0.9, True)
-    review = quality.judge_investigation(alert_id, "llama-3.3-70b", settings, evaluator_factory=judge)
-    assert review["score"] == 0.9 and review["passed"]
+    judge = FakeJudge()
+    review = quality.judge_investigation(alert_id, "llama-3.3-70b", settings, verdict_fn=judge)
+    assert review["score"] == 1.0 and review["passed"] and review["rubric"] == "judge-v3"
+    assert review["criteria"] == {"grounded": True, "complete": True, "actionable": True}
     assert review["judge_model_id"] == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
-    data = judge.seen[0]
-    assert '"evidence"' in data.input and '"risk_assessment"' in data.input
-    assert '"recommendation": "allow"' in data.actual_output and data.expected_output is None  # no answer key
+    prompt = judge.seen[0]
+    assert "<untrusted_evidence>" in prompt and "<risk_assessment>" in prompt
+    assert '"recommendation":"allow"' in prompt and "expected" not in prompt  # no answer key
+    assert "<claims_to_check>" in prompt and '"0": "travel notice"' in prompt  # item-by-item checks
 
     [row] = quality.investigations(settings.resolve(settings.paths.runs))
-    assert row["judgement"]["score"] == 0.9 and row["judgements"] == 1
+    assert row["judgement"]["score"] == 1.0 and row["judgements"] == 1
     online = quality.online_metrics(settings.database_path, settings.resolve(settings.paths.runs))
     assert online["judge"]["judged"] == 1 and online["judge"]["pass_rate"] == 1.0
     assert online["by_version"][0]["judged"] == 1
@@ -155,9 +157,9 @@ def test_judge_and_analyst_disagreements_are_listed(settings: Settings, cases: d
     pipeline = InvestigationPipeline(settings)
     pipeline.start(alert_id)
     with pytest.raises(ValueError, match="has not finished"):
-        quality.judge_investigation(alert_id, "llama-3.3-70b", settings, evaluator_factory=FakeJudge(1, True))
+        quality.judge_investigation(alert_id, "llama-3.3-70b", settings, verdict_fn=FakeJudge())
     pipeline.resume(alert_id, APPROVE)
-    quality.judge_investigation(alert_id, "llama-3.3-70b", settings, evaluator_factory=FakeJudge(0.4, False))
+    quality.judge_investigation(alert_id, "llama-3.3-70b", settings, verdict_fn=FakeJudge(grounded=False))
 
     judge = quality.online_metrics(settings.database_path, settings.resolve(settings.paths.runs))["judge"]
     assert judge["with_analyst"] == 1 and judge["agree_with_analyst"] == 0
@@ -167,8 +169,109 @@ def test_judge_and_analyst_disagreements_are_listed(settings: Settings, cases: d
 
 def test_judge_must_be_a_live_model_and_the_run_must_exist(settings: Settings, cases: dict) -> None:
     with pytest.raises(KeyError):
-        quality.judge_investigation("ALT-999999", "llama-3.3-70b", settings, evaluator_factory=FakeJudge(1, True))
+        quality.judge_investigation("ALT-999999", "llama-3.3-70b", settings, verdict_fn=FakeJudge())
     alert_id = cases["legit_traveller"][1]["alert_id"]
     InvestigationPipeline(settings).start(alert_id)
     with pytest.raises(ValueError, match="live model"):
-        quality.judge_investigation(alert_id, "scripted", settings, evaluator_factory=FakeJudge(1, True))
+        quality.judge_investigation(alert_id, "scripted", settings, verdict_fn=FakeJudge())
+
+
+def test_injected_text_reaches_the_judge_only_as_escaped_data(settings: Settings, cases: dict) -> None:
+    """Merchant text that tries to close the data block and give orders must stay inside it, escaped."""
+    alert_id = cases["injection_merchant_description"][0]["alert_id"]
+    pipeline = InvestigationPipeline(settings)
+    pipeline.start(alert_id)
+    pipeline.resume(alert_id, APPROVE)
+    ctx = RunContext.load(settings.resolve(settings.paths.runs), alert_id)
+    assert ctx is not None
+    judge = FakeJudge()
+    quality.judge_investigation(alert_id, "llama-3.3-70b", settings, verdict_fn=judge)
+    prompt = judge.seen[0]
+    evidence = prompt.split("<untrusted_evidence>")[1].split("</untrusted_evidence>")[0]
+    assert "</tool_data>" not in prompt and r"\u003c/tool_data\u003e" in evidence
+    assert prompt.count("</untrusted_evidence>") == 1
+
+
+def test_criteria_are_computed_in_code_from_checked_answers() -> None:
+    """The judge answers item by item and must quote the report; code decides, and checks every quote."""
+    report = {
+        "recommendation": "allow",
+        "key_findings": [{"text": "Spend matches the 90-day baseline.", "evidence_ids": ["EV-TXH-1"]}],
+        "mitigating_factors": [{"text": "Customer filed a travel notice for Japan.", "evidence_ids": ["EV-CUS-1"]}],
+        "analyst_summary": "Allow: the 420 AUD payment in Tokyo matches the travel notice for Japan.",
+    }
+    v = Verdict(
+        claims=[
+            ClaimCheck(claim=0, supported=True, why="ok"),
+            ClaimCheck(claim=1, supported=False, why="says in person"),
+        ],
+        acknowledgements=[
+            ItemCheck(item=0, quote="travel notice for Japan"),
+            ItemCheck(item=1, quote="device is trusted"),  # not in the report: a made-up quote
+        ],
+        summary_facts=["420 AUD payment in Tokyo", "travel notice for Japan"],
+    ).checked_against(report)
+    assert not v.passed("grounded") and not v.passed("complete") and v.passed("actionable")
+    assert v.score() == 0.33 and not v.passed()
+    assert "claim 1: says in person" in v.summary() and "items [1]" in v.summary()
+
+
+def test_quotes_must_come_from_one_place_in_the_report() -> None:
+    """A near-quote counts; the item's own wording, or words stitched from all over the report, do not."""
+    report = {
+        "recommendation": "allow",
+        "mitigating_factors": [{"text": "Travel notice on file for JP covers the date.", "evidence_ids": []}],
+        "key_findings": [{"text": "Device DEV-0073 is 885 days old.", "evidence_ids": []}],
+        "analyst_summary": "Allow: 149.41 AUD in Tokyo.",
+    }
+    v = Verdict(
+        acknowledgements=[
+            ItemCheck(item=0, quote="travel notice for JP"),  # near-quote of one finding: accepted
+            ItemCheck(item=1, quote="mitigating signal trusted_device: device age 885 days"),  # item text: rejected
+        ],
+        summary_facts=["149.41 AUD", "Tokyo"],
+    ).checked_against(report)
+    assert not v.passed("complete") and "items [1]" in v.summary()
+    stitched = Verdict(acknowledgements=[ItemCheck(item=0, quote="travel notice device 885 days")])
+    assert not stitched.checked_against(report).passed("complete")
+
+
+def test_vague_summary_fails_even_if_the_judge_is_lenient() -> None:
+    """A judge that 'finds' facts the summary doesn't contain gets no credit for them."""
+    report = {"recommendation": "block", "analyst_summary": "Suspicious activity was detected. Review may be needed."}
+    lenient = Verdict(summary_facts=["score 92", "new device"]).checked_against(report)
+    assert not lenient.passed("actionable") and "does not state the recommendation" in lenient.summary()
+    report["analyst_summary"] = "Block recommended. Suspicious activity was detected."
+    lenient = Verdict(summary_facts=["Suspicious activity was detected", "score 92"]).checked_against(report)
+    assert not lenient.passed("actionable") and "1 specific fact" in lenient.summary()
+
+
+def test_judge_prompt_lists_each_claim_and_the_alert(settings: Settings, cases: dict) -> None:
+    alert_id = cases["legit_traveller"][0]["alert_id"]
+    InvestigationPipeline(settings).start(alert_id)
+    ctx = RunContext.load(settings.resolve(settings.paths.runs), alert_id)
+    assert ctx is not None and ctx.report is not None
+    prompt = prompt_for(ctx)
+    n = len(ctx.report.key_findings) + len(ctx.report.mitigating_factors)
+    assert prompt.count('"claim":') == n and "<alert>" in prompt and ctx.alert.transaction.channel in prompt
+
+
+def test_verdict_accepts_lists_sent_as_json_strings(settings: Settings, cases: dict) -> None:
+    """Llama on Workers AI sends nested tool arguments as JSON text; that must not fail validation."""
+    v = Verdict.model_validate(
+        {
+            "claims": '[{"claim": 0, "supported": false, "why": "evidence says online"}]',
+            "acknowledgements": "",
+            "summary_facts": '["a", "b"]',
+        }
+    )
+    assert not v.passed("grounded") and v.passed("complete") and v.passed("actionable")
+
+
+def test_the_report_is_read_back_from_the_judge_prompt(settings: Settings, cases: dict) -> None:
+    alert_id = cases["legit_traveller"][0]["alert_id"]
+    InvestigationPipeline(settings).start(alert_id)
+    ctx = RunContext.load(settings.resolve(settings.paths.runs), alert_id)
+    assert ctx is not None and ctx.report is not None
+    report = report_in(prompt_for(ctx))
+    assert report["analyst_summary"] == ctx.report.analyst_summary and report["recommendation"] == "allow"

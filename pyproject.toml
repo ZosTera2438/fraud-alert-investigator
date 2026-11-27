@@ -15,7 +15,6 @@ dependencies = [
     "pydantic>=2.14.2",
     "pyyaml>=6.0.3",
     "strands-agents[gemini,openai]>=1.63.0",
-    "strands-agents-evals>=0.1",  # LLM judge: offline explanation scores and online reviews
     "tenacity>=9.1.4",
     "uvicorn>=0.54.0",
 ]

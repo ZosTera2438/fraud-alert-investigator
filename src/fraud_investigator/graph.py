@@ -461,7 +461,15 @@ class InvestigationPipeline:
         known = ctx.evidence.known_ids()
 
         def grounded(findings: list[Finding]) -> list[Finding]:
-            return [Finding(text=f.text, evidence_ids=[e for e in f.evidence_ids if e in known]) for f in findings]
+            """Drop invented evidence IDs; flag a finding left with no real citation instead of passing it silently."""
+            out = []
+            for f in findings:
+                ids = [e for e in f.evidence_ids if e in known]
+                if f.evidence_ids and not ids:
+                    notes.append(f"uncited finding (its evidence IDs do not exist): {f.text[:120]}")
+                    ctx.record_guardrail("uncited_finding", f"cited {f.evidence_ids}, none retrieved")
+                out.append(Finding(text=f.text, evidence_ids=ids))
+            return out
 
         return InvestigationReport(
             alert_id=ctx.alert_id,

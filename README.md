@@ -64,7 +64,7 @@ uv sync
 uv run python data/generate.py                 # SQLite database + evaluation cases (seed 42)
 uv run fraud-investigator list
 uv run fraud-investigator run ALT-000007       # account takeover: pauses for your approval
-uv run python -m pytest                        # 107 unit and integration tests, offline, about 30 seconds
+uv run python -m pytest                        # 115 unit and integration tests, offline, about 30 seconds
 uv run python evals/run_evals.py --model deepseek-v4.1-flash --cases GLD-007,GLD-019,GLD-043 --sets golden --trials 1 --gate
                                                # the pull-request smoke test: 3 live alerts
 ```
@@ -126,8 +126,8 @@ The stacks would be AWS CDK (network, data, services, pipeline). It isn't deploy
 - **What the gate catches.** In the 11 November model screen, gpt-oss-120b skipped a required tool on 2 of 3 alerts; the pull-request smoke test would fail "required tools called" and block the merge.
 - **Small samples are labelled.** Every scorecard reports a 95% Wilson interval next to decision accuracy: 3 alerts prove little, 15 a bit more.
 - **Held-out check of the scoring rules.** The weights were tuned on the seed-42 cases. Fresh cases from seeds 7, 11, 99 and 2026 also land in their bands (66 of 66 each; a unit test checks two seeds). Same generator, so this checks random variation, not new fraud patterns.
-- **Tests vs evaluation.** The 107 unit and integration tests use an offline stand-in model so they are free and repeatable. Guardrail tests also use stand-ins that deliberately misbehave (obey injected text, always answer allow), because a real model may simply not misbehave on cue. None of their numbers are reported as quality.
-- **Online evaluation.** On real investigations a judge model from a different family reviews each report against its evidence, and the console's Quality page measures how often the judge agrees with the analysts.
+- **Tests vs evaluation.** The 115 unit and integration tests use an offline stand-in model so they are free and repeatable. Guardrail tests also use stand-ins that deliberately misbehave (obey injected text, always answer allow), because a real model may simply not misbehave on cue. None of their numbers are reported as quality.
+- **Online evaluation.** On real investigations a judge model from a different family checks each report claim by claim against its evidence and must quote the report for the rest, which code verifies; the console's Quality page measures how often the judge agrees with the analysts. `evals/judge_check.py` tests the judge by planting errors in real reports: on 7 live reports it caught 7 of 7 false claims, 4 of 4 dropped mitigating factors and 7 of 7 vague summaries.
 
 ## Design decisions
 

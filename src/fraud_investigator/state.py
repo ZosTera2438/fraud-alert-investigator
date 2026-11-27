@@ -30,6 +30,26 @@ class ToolCallRecord(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
 
 
+class GuardrailEvent(BaseModel):
+    """A control that fired during the run: kept on the run and written onto its trace."""
+
+    name: str
+    detail: str = ""
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class Judgement(BaseModel):
+    """An LLM judge's review of a finished investigation (online evaluation: no answer key)."""
+
+    judge: str  # registry name
+    judge_model_id: str
+    score: float
+    passed: bool
+    reason: str
+    rubric: str = "online-v1"
+    at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class Budget(BaseModel):
     max_tool_calls: int
     max_total_tokens: int
@@ -44,6 +64,7 @@ class RunContext(BaseModel):
     budget: Budget
     model_id: str = "scripted"
     policy_version: str = "v1"
+    prompt_version: str = "v1"
     evidence: EvidenceStore = Field(default_factory=EvidenceStore)
     assessment: RiskAssessment | None = None
     investigator_notes: str = ""
@@ -62,11 +83,18 @@ class RunContext(BaseModel):
     actions: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     metrics: dict[str, Any] = Field(default_factory=dict)
+    guardrail_events: list[GuardrailEvent] = Field(default_factory=list)
+    judgements: list[Judgement] = Field(default_factory=list)
+    trace_id: str | None = None  # trace of the current segment (investigation or resume); None with tracing off
+    trace_ids: list[str] = Field(default_factory=list)  # every trace of this alert, oldest first
     started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @property
     def alert_id(self) -> str:
         return self.alert.alert_id
+
+    def record_guardrail(self, name: str, detail: str = "") -> None:
+        self.guardrail_events.append(GuardrailEvent(name=name, detail=detail[:300]))
 
     def save(self, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)

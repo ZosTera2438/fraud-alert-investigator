@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from fraud_investigator.tools.collect import collect_all
     [
         ("card 4111 1111 1111 1234 used", "4111 1111 1111"),
         ("pan=4111111111111234", "411111111111"),
+        ("card no.4111111111111234", "411111111111"),
         ("contact jane.doe@example.com now", "jane.doe@"),
         ("call 0412 345 678", "0412 345 678"),
         ("call +61 2 9876 5432", "9876 5432"),
@@ -37,7 +39,16 @@ def test_redaction_removes_personal_data(text: str, leak: str) -> None:
     assert leak not in redact(text)
 
 
-@pytest.mark.parametrize("text", ["amount 1899.00 AUD", "at 2026-10-29T09:13:41Z", "EV-TXH-1a2b3c4d", "CUS-0042"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "amount 1899.00 AUD",
+        "at 2026-10-29T09:13:41Z",
+        "EV-TXH-1a2b3c4d",
+        "CUS-0042",
+        '"latitude":-33.916066318650294,"longitude":151.2042980274541',  # coordinates are not card numbers
+    ],
+)
 def test_redaction_keeps_ordinary_values(text: str) -> None:
     assert redact(text) == text
 
@@ -162,6 +173,29 @@ def test_request_key_ignores_volatile_fields() -> None:
     a = [{"role": "user", "content": [{"text": '{"retrieved_at":"2026-01-01T00:00:00Z","x":1}'}]}]
     b = [{"role": "user", "content": [{"text": '{"retrieved_at":"2027-02-02T00:00:00Z","x":1}'}]}]
     assert _request_key(a, None, "s") == _request_key(b, None, "s")
+
+
+def test_request_key_ignores_the_order_parallel_tools_finish_in() -> None:
+    r1 = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "device"}]}}
+    r2 = {"toolResult": {"toolUseId": "t2", "status": "success", "content": [{"text": "merchant"}]}}
+    first = [{"role": "user", "content": [r1, r2]}]
+    second = [{"role": "user", "content": [r2, r1]}]
+    assert _request_key(first, None, "s") == _request_key(second, None, "s")
+
+    # Who approved and when does not change the request; whether it was approved does.
+    def receipt(approved: bool, approver: str, when: str) -> list:
+        text = json.dumps({"approval": {"approved": approved, "approver": approver, "note": "", "decided_at": when}})
+        return [{"role": "user", "content": [{"toolResult": {"toolUseId": "t", "content": [{"text": text}]}}]}]
+
+    assert _request_key(receipt(True, "eval.auto", "2026-11-15"), None, "s") == _request_key(
+        receipt(True, "analyst", "2026-11-16"), None, "s"
+    )
+    assert _request_key(receipt(True, "a", "t"), None, "s") != _request_key(receipt(False, "a", "t"), None, "s")
+    # Order still matters for ordinary text, where it changes the meaning.
+    t1, t2 = {"text": "a"}, {"text": "b"}
+    assert _request_key([{"role": "user", "content": [t1, t2]}], None, "s") != _request_key(
+        [{"role": "user", "content": [t2, t1]}], None, "s"
+    )
 
 
 # ---------- evaluation harness ----------
@@ -301,19 +335,32 @@ def test_cloudflare_falls_back_to_a_second_cloudflare_model(monkeypatch: pytest.
     assert not isinstance(create_model(s), FallbackModel)  # same model: no point falling back
 
 
-def test_tracing_registers_the_provider_globally(monkeypatch: pytest.MonkeyPatch) -> None:
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
+def test_tracing_sends_strands_traces_to_mlflow(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mlflow
+    import mlflow.strands
 
     from fraud_investigator import observability
     from fraud_investigator.settings import load_settings
 
-    registered: list = []
-    monkeypatch.setattr(trace, "set_tracer_provider", registered.append)
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda uri: calls.append(("uri", uri)))
+    monkeypatch.setattr(mlflow, "set_experiment", lambda name: calls.append(("experiment", name)))
+    monkeypatch.setattr(mlflow.strands, "autolog", lambda **kw: calls.append(("autolog", kw)))
     monkeypatch.setattr(observability, "_configured", False)
     s = load_settings()
     s.observability.enabled = True
+    s.observability.tracking_uri = "http://mlflow.test:5000"
     assert observability.setup_tracing(s)
-    # Strands' spans and the pipeline's spans read the global provider; an unregistered one exports nothing.
-    assert len(registered) == 1 and isinstance(registered[0], TracerProvider)
+    assert ("uri", "http://mlflow.test:5000") in calls
+    assert ("experiment", s.observability.experiment) in calls
+    assert any(name == "autolog" for name, _ in calls)  # Strands' agent, model and tool spans
     monkeypatch.setattr(observability, "_configured", False)
+
+
+def test_spans_are_no_ops_while_tracing_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fraud_investigator import observability
+
+    monkeypatch.setattr(observability, "_configured", False)
+    with observability.span("investigate_alert", inputs={"alert_id": "ALT-1"}) as live:
+        assert live is None
+    observability.span_event("model_fallback", {"to": "x"})  # must not raise or import MLflow state

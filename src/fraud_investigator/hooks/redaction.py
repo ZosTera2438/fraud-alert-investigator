@@ -13,7 +13,10 @@ from typing import Any
 
 from strands.hooks import HookProvider, HookRegistry, MessageAddedEvent
 
-PAN = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+from ..state import RunContext
+
+# Not after "digit." so the long fractional part of a coordinate (-33.916066318650294) is not taken for a card.
+PAN = re.compile(r"(?<!\d)(?<!\d\.)(?:\d[ -]?){12,18}\d(?!\d)")
 EMAIL = re.compile(r"\b([A-Za-z0-9])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 PHONE = re.compile(r"(?<![\w-])(?:\+61[ -]?|\(0\d\)[ -]?|0)[2-478](?:[ -]?\d){7,8}(?![\w-])")
 
@@ -45,11 +48,17 @@ def redact_message(message: dict[str, Any]) -> int:
 
 
 class RedactionHook(HookProvider):
-    def __init__(self) -> None:
+    def __init__(self, ctx: RunContext | None = None) -> None:
+        self.ctx = ctx
         self.redactions = 0
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
         registry.add_callback(MessageAddedEvent, self.on_message)
 
     def on_message(self, event: MessageAddedEvent) -> None:
-        self.redactions += redact_message(event.message)  # type: ignore[arg-type]
+        changed = redact_message(event.message)  # type: ignore[arg-type]
+        self.redactions += changed
+        if changed and self.ctx is not None:
+            # Tools already mask personal data, so a hit here means something leaked upstream: worth seeing.
+            role = event.message.get("role", "?")
+            self.ctx.record_guardrail("pii_redacted", f"{changed} text block(s) masked in a {role} message")

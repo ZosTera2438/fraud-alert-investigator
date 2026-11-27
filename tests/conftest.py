@@ -12,7 +12,29 @@ os.environ.setdefault("FRAUD_MODEL_PROVIDER", "scripted")
 os.environ.pop("FRAUD_TRACING", None)
 
 from fraud_investigator.datagen import generate
-from fraud_investigator.settings import Settings, load_settings
+from fraud_investigator.settings import Settings, load_settings, project_root
+
+# Offline stand-ins exist only in tests: the committed registry lists real models only.
+TEST_DOUBLES = """\
+  - name: scripted
+    provider: scripted
+    note: Offline stand-in for tests.
+  - name: scripted-lazy
+    provider: scripted
+    behaviour: lazy
+    note: Offline stand-in that skips the device tool.
+  - name: scripted-always-allow
+    provider: scripted
+    behaviour: always_allow
+    note: Offline stand-in that always answers allow.
+"""
+
+
+def write_test_registry(dest: Path) -> Path:
+    """The committed model registry plus the offline stand-ins, written to a scratch file."""
+    committed = (project_root() / "config" / "models.yaml").read_text(encoding="utf-8").rstrip("\n")
+    dest.write_text(committed + "\n" + TEST_DOUBLES, encoding="utf-8")
+    return dest
 
 
 @pytest.fixture(scope="session")
@@ -48,6 +70,7 @@ def settings(workdir: Path) -> Settings:
     s.paths.database = str(workdir / "fraud.db")
     s.paths.runs = str(workdir / "runs")
     s.paths.sessions = str(workdir / "sessions")
+    s.paths.models = str(write_test_registry(workdir / "models.yaml"))
     return s
 
 

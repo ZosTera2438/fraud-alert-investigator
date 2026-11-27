@@ -39,7 +39,6 @@ class ScoringConfig(BaseModel):
     signals: dict[str, int]
     combinations: dict[str, dict[str, Any]]
     mitigations: dict[str, int]
-    ml_blend: dict[str, Any] = {}
 
     @classmethod
     def load(cls, path: Path | None = None) -> ScoringConfig:
@@ -93,11 +92,6 @@ def resolve_evidence(alert: Alert, store: EvidenceStore) -> Evidence:
 class ScoringEngine:
     def __init__(self, config: ScoringConfig | None = None) -> None:
         self.config = config or ScoringConfig.load()
-        self._ml = None
-        if self.config.ml_blend.get("enabled"):
-            from .ml import BlendModel
-
-            self._ml = BlendModel.load(project_root() / self.config.ml_blend["model_path"])
 
     def score(self, alert: Alert, store: EvidenceStore) -> RiskAssessment:
         ev = resolve_evidence(alert, store)
@@ -114,28 +108,12 @@ class ScoringEngine:
                     detail=" + ".join(combo["all_of"]),
                 )
             )
-        rule_score = max(0, min(100, sum(s.points for s in signals if s.fired)))
-        score, probability = rule_score, None
-        if self._ml is not None:
-            probability = self._ml.probability(signals)
-            weight = float(self.config.ml_blend.get("weight", 0.3))
-            score = round((1 - weight) * rule_score + weight * 100 * probability)
-            signals.append(
-                SignalResult(
-                    name="ml_blend",
-                    kind="model",
-                    fired=True,
-                    points=score - rule_score,
-                    detail=f"probability={probability:.3f}, weight={weight}",
-                )
-            )
+        score = max(0, min(100, sum(s.points for s in signals if s.fired)))
         incomplete = bool(ev.missing or ev.failed)
         return RiskAssessment(
             score=score,
             band=self.config.band(score),
             signals=signals,
-            rule_score=rule_score,
-            model_probability=probability,
             incomplete=incomplete,
             missing_sources=ev.missing,
             failed_sources=ev.failed,

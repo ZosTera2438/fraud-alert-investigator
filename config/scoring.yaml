@@ -51,9 +51,3 @@ mitigations:
   travel_notice: 15
   trusted_device: 15
   known_merchant: 10
-
-# Optional machine learning blend. Off by default; needs the `ml` extra.
-ml_blend:
-  enabled: false
-  weight: 0.3
-  model_path: data/ml_model.pkl

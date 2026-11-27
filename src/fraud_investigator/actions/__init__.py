@@ -36,7 +36,9 @@ class ActionService:
         self.db_path = db_path
         self.version = version
 
-    def execute(self, report: InvestigationReport, card_token: str, approver: str | None) -> ActionResult:
+    def execute(
+        self, report: InvestigationReport, card_token: str, approver: str | None, *, trace_id: str | None = None
+    ) -> ActionResult:
         decision: Decision = report.recommendation
         if decision == "block" and not approver:
             raise PermissionError("a block needs an analyst approval")
@@ -46,7 +48,14 @@ class ActionService:
         with session(self.db_path) as conn:
             existing = conn.execute("SELECT id FROM cases WHERE idempotency_key=?", (key,)).fetchone()
             if existing:
-                write_audit(self.db_path, report.alert_id, "action", "replayed", detail=f"case {existing['id']}")
+                write_audit(
+                    self.db_path,
+                    report.alert_id,
+                    "action",
+                    "replayed",
+                    detail=f"case {existing['id']}",
+                    trace_id=trace_id,
+                )
                 return ActionResult(existing["id"], key, replayed=True)
 
             case_id = f"CASE-{key[:10].upper()}"
@@ -80,7 +89,15 @@ class ActionService:
             conn.execute("UPDATE alerts SET status=? WHERE id=?", (ALERT_STATUS[decision], report.alert_id))
             actions.append(f"close_alert:{ALERT_STATUS[decision]}")
         for action in actions:
-            write_audit(self.db_path, report.alert_id, "action", "ok", tool=action.split(":")[0], detail=action)
+            write_audit(
+                self.db_path,
+                report.alert_id,
+                "action",
+                "ok",
+                tool=action.split(":")[0],
+                detail=action,
+                trace_id=trace_id,
+            )
         return ActionResult(case_id, key, replayed=False, actions=actions)
 
     def case_for(self, alert_id: str) -> dict | None:

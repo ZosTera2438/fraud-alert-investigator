@@ -1,0 +1,31 @@
+# Model registry: every model the console and evals/run_evals.py can evaluate by name.
+#
+# To add a model, add an entry here and restart the API, then run it on the
+# labelled cases and compare it with the others. Live providers need credentials in .env:
+#   cloudflare: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN      gemini: GEMINI_API_KEY
+# price (optional): AUD per million input and output tokens, for cost per alert.
+# Only real models are listed. The unit tests add their own offline stand-in to a scratch copy.
+models:
+  - name: deepseek-v4.1-flash
+    provider: cloudflare
+    model_id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+  - name: glm-5.3-flash
+    provider: cloudflare
+    model_id: "@cf/zai-org/glm-5.3-flash"
+    note: Deprecated by Cloudflare on 2026-11-20; kept so the recorded 11 November comparison still loads.
+  - name: gpt-oss-120b
+    provider: cloudflare
+    model_id: "@cf/openai/gpt-oss-120b"
+  - name: llama-3.3-70b
+    provider: cloudflare
+    model_id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    note: The explanation judge since 2026-11-24. Not a fallback; it escalated all 3 screening alerts.
+  - name: gemini-3.7-flash
+    provider: gemini
+    model_id: gemini-3.7-flash
+  - name: gemini-3.5-flash
+    provider: gemini
+    model_id: gemini-3.5-flash
+  - name: gemini-3.5-flash-lite
+    provider: gemini
+    model_id: gemini-3.5-flash-lite

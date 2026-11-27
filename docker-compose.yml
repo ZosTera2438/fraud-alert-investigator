@@ -2,28 +2,43 @@
 #   console  http://localhost:8501
 #   api      http://localhost:8000/docs
 #   tools    http://tools:8765/mcp       (Model Context Protocol, streamable HTTP; internal network only)
-#   phoenix  http://localhost:6006       (traces)
+#   mlflow   http://localhost:5000       (traces and evaluation runs)
 # Live model: set FRAUD_MODEL_PROVIDER=cloudflare, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in .env
-# (without them the stack runs on the offline scripted model).
+# (the stack needs them: every investigation runs on the live model).
 services:
+  # Runs once: an empty named volume is filled from the image, so the api and the tool server
+  # read and write ONE database instead of each keeping its own copy.
+  db-init:
+    build: .
+    command: ["python", "-c", "print('database volume ready')"]
+    volumes: [db:/app/data/db]
+
   api:
     build: .
     ports: ["8000:8000"]
     env_file: [{path: .env, required: false}]
     environment:
       FRAUD_TRACING: "1"
-      FRAUD_OTLP_ENDPOINT: http://phoenix:6006/v1/traces
+      MLFLOW_TRACKING_URI: http://mlflow:5000
       FRAUD_TOOL_TRANSPORT: mcp
       FRAUD_MCP_URL: http://tools:8765/mcp
     command: ["uvicorn", "fraud_investigator.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
-    volumes: [state:/app/data/runs, sessions:/app/data/sessions]
-    depends_on: [tools, phoenix]
+    # The api writes cases, card blocks and the audit log.
+    volumes: [db:/app/data/db, state:/app/data/runs, sessions:/app/data/sessions]
+    depends_on:
+      db-init: {condition: service_completed_successfully}
+      tools: {condition: service_started}
+      mlflow: {condition: service_started}
 
   tools:
     build: .
     # No published port: the tool server has no authentication, so only the api container can reach it.
     command: ["python", "-m", "fraud_investigator.mcp_server", "--http", "8765", "--host", "0.0.0.0"]
     expose: ["8765"]
+    # Read-only twice over: the volume is mounted read-only and the tools open SQLite with mode=ro.
+    volumes: [db:/app/data/db:ro]
+    depends_on:
+      db-init: {condition: service_completed_successfully}
 
   ui:
     build: .
@@ -33,10 +48,22 @@ services:
     ports: ["8501:8501"]
     depends_on: [api]
 
-  phoenix:
-    image: arizephoenix/phoenix:version-20.24.0
-    ports: ["6006:6006"]
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.0
+    # --allowed-hosts lets the api container reach the server by its service name.
+    command:
+      - mlflow
+      - server
+      - --host=0.0.0.0
+      - --port=5000
+      - --backend-store-uri=sqlite:////mlflow/mlflow.db
+      - --artifacts-destination=/mlflow/artifacts
+      - --allowed-hosts=mlflow,mlflow:5000,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000
+    ports: ["5000:5000"]
+    volumes: [mlflow:/mlflow]
 
 volumes:
+  db: {}
   state: {}
   sessions: {}
+  mlflow: {}

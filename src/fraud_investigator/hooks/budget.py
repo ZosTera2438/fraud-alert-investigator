@@ -49,6 +49,7 @@ class BudgetHook(HookProvider):
     def _breach(self, reason: str) -> str:
         if not self.ctx.budget.breached:
             self.ctx.budget.breached = reason
+            self.ctx.record_guardrail("budget_breached", reason)
         return (
             f"BUDGET_EXHAUSTED: {reason}. Do not call more data tools. Summarise what you have; "
             "the alert will be escalated."

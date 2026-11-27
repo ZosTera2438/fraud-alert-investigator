@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
+from fraud_investigator.datagen import generate
 from fraud_investigator.schemas import Alert
 from fraud_investigator.scoring.engine import ScoringConfig, ScoringEngine
 from fraud_investigator.tools.backend import DataBackend
@@ -39,6 +41,20 @@ def test_every_golden_scenario_lands_in_its_band(generated: Path, cases: dict) -
             a = score(db, case["alert_id"])
             decision = "escalate" if a.incomplete else a.band
             assert decision == case["expected_decision"], (scenario, case["alert_id"], a.score)
+
+
+@pytest.mark.parametrize("seed", [7, 2026])
+def test_rules_hold_on_held_out_cases(seed: int, tmp_path: Path) -> None:
+    """The weights were tuned on seed 42; fresh cases from other seeds must land in their bands too.
+
+    Same generator, so this checks random variation, not new fraud patterns; only real labels can do that.
+    """
+    generate(tmp_path / "fraud.db", tmp_path / "cases", seed=seed)
+    for line in (tmp_path / "cases" / "golden.jsonl").read_text(encoding="utf-8").splitlines():
+        case = json.loads(line)
+        a = score(tmp_path / "fraud.db", case["alert_id"])
+        decision = "escalate" if a.incomplete else a.band
+        assert decision == case["expected_decision"], (seed, case["scenario"], case["alert_id"], a.score)
 
 
 @pytest.mark.parametrize(

@@ -41,7 +41,7 @@ class CloudflareSettings(BaseModel):
 
 class AuxModelSettings(BaseModel):
     provider: ProviderName = "cloudflare"
-    model_id: str = "@cf/zai-org/glm-5.3-flash"
+    model_id: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 
 class ModelSettings(BaseModel):
@@ -77,12 +77,15 @@ class PathSettings(BaseModel):
     database: str = "data/fraud.db"
     sessions: str = "data/sessions"
     runs: str = "data/runs"
+    eval_runs: str = "evals/runs"  # one JSON file per model per experiment
+    models: str = "config/models.yaml"  # registry of models that can be evaluated by name
 
 
 class ObservabilitySettings(BaseModel):
     enabled: bool = False
-    otlp_endpoint: str = "http://localhost:6006/v1/traces"
-    service_name: str = "fraud-alert-investigator"
+    tracking_uri: str = "http://localhost:5000"
+    experiment: str = "fraud-alert-investigator"
+    eval_experiment: str = "fraud-alert-evals"
 
 
 class Price(BaseModel):
@@ -134,8 +137,8 @@ def _apply_env(raw: dict[str, Any]) -> dict[str, Any]:
         model["fallback"] = None if fallback == "none" else fallback
     if os.environ.get("FRAUD_TRACING") == "1":
         raw.setdefault("observability", {})["enabled"] = True
-    if endpoint := os.environ.get("FRAUD_OTLP_ENDPOINT"):
-        raw.setdefault("observability", {})["otlp_endpoint"] = endpoint
+    if uri := os.environ.get("MLFLOW_TRACKING_URI"):
+        raw.setdefault("observability", {})["tracking_uri"] = uri
     if transport := os.environ.get("FRAUD_TOOL_TRANSPORT"):
         raw.setdefault("tools", {})["transport"] = transport
     return raw

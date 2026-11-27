@@ -8,7 +8,8 @@ plan/
 data/*.db
 data/runs/
 data/sessions/
-data/ml_model.pkl
+data/mlflow/
+mlruns/
 evals/reports/*.json
 evals/recordings/
-docs/
+assets/

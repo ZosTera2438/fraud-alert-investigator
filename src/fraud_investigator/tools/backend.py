@@ -167,7 +167,7 @@ class DataBackend:
         start = end - timedelta(days=days)
 
         def query() -> TransactionHistory:
-            with session(self.db_path) as conn:
+            with session(self.db_path, read_only=True) as conn:
                 if not conn.execute("SELECT 1 FROM customers WHERE id=?", (customer_id,)).fetchone():
                     raise self._not_found("transaction_history", f"customer {customer_id}")
                 rows = conn.execute(
@@ -204,7 +204,7 @@ class DataBackend:
         self._check_id("merchant_id", merchant_id, "merchant_profile")
 
         def query() -> MerchantProfile:
-            with session(self.db_path) as conn:
+            with session(self.db_path, read_only=True) as conn:
                 r = conn.execute("SELECT * FROM merchants WHERE id=?", (merchant_id,)).fetchone()
             if r is None:
                 raise self._not_found("merchant_profile", f"merchant {merchant_id}")
@@ -229,7 +229,7 @@ class DataBackend:
         self._check_id("device_id", device_id, "device_metadata")
 
         def query() -> DeviceMetadata:
-            with session(self.db_path) as conn:
+            with session(self.db_path, read_only=True) as conn:
                 r = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
             if r is None:
                 raise self._not_found("device_metadata", f"device {device_id}")
@@ -255,7 +255,7 @@ class DataBackend:
         self._check_id("customer_id", customer_id, "customer_profile")
 
         def query() -> CustomerProfile:
-            with session(self.db_path) as conn:
+            with session(self.db_path, read_only=True) as conn:
                 r = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
             if r is None:
                 raise self._not_found("customer_profile", f"customer {customer_id}")
@@ -300,7 +300,7 @@ class DataBackend:
 
     # ---------- reads used outside the agent ----------
     def load_alert(self, alert_id: str) -> dict:
-        with session(self.db_path) as conn:
+        with session(self.db_path, read_only=True) as conn:
             a = conn.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
             if a is None:
                 raise KeyError(alert_id)
@@ -326,7 +326,7 @@ class DataBackend:
         }
 
     def list_alerts(self, status: str | None = None, limit: int = 200) -> list[dict]:
-        with session(self.db_path) as conn:
+        with session(self.db_path, read_only=True) as conn:
             sql = "SELECT a.*, t.amount, t.channel FROM alerts a JOIN transactions t ON t.id=a.transaction_id"
             params: tuple = ()
             if status:

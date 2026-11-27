@@ -69,6 +69,7 @@ class ApprovalHook(HookProvider):
         self.ctx.approval = record
         self.ctx.pending_approval = None
         if not record.approved:
+            self.ctx.record_guardrail("analyst_rejected", f"{record.approver} rejected {decision}: {record.note}")
             args.update(
                 {
                     "decision": "escalate",

@@ -13,13 +13,22 @@ data/*.db
 data/*.db-journal
 data/runs/
 data/sessions/
-data/ml_model.pkl
+data/mlflow/
+mlruns/
 
 # Evaluation output (scorecards are uploaded as CI artifacts)
 evals/reports/*.json
+evals/reports/latest.md
 evals/recordings/
 
 .env
 
-# Private planning notes (interview prep, resume drafts)
+# Private notes
 plan/
+
+# Office editor lock files
+.~lock.*#
+~$*
+
+# Local editor and agent tool settings
+.claude/

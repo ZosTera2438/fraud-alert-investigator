@@ -6,13 +6,16 @@
 #   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, CLOUDFLARE_MODEL=<@cf/... model id>
 
 model:
-  # scripted:   deterministic offline policy used in tests and CI (no network).
-  # cloudflare: the live model (set FRAUD_MODEL_PROVIDER=cloudflare in .env).
-  # gemini:     used for model comparisons (evals/reports/gemini-vs-cloudflare.md).
+  # cloudflare: the live model (Workers AI; credentials in .env). Every evaluation runs on a real model.
+  # gemini:     the fallback, and used for model comparisons (evals/reports/gemini-vs-cloudflare.md).
   # replay:     replays model responses recorded from a live run (see evals/recordings).
-  provider: scripted
-  fallback: cloudflare      # used when the live model is rate limited or down; null disables
-  fallback_model_id: "@cf/zai-org/glm-5.3-flash"
+  # scripted:   a deterministic offline stand-in used only by the unit and integration tests.
+  provider: cloudflare
+  fallback: gemini          # another vendor, tried when the live model is rate limited or down; null disables
+  # GLM-5.3 Flash was the fallback until Cloudflare deprecated it on 2026-11-20. On 2026-11-24 Llama 3.3 70B
+  # escalated all 3 screening alerts, so it is not a fallback. Gemini 3.7 Flash scored 3 of 3 on 2026-11-11 but often
+  # answers HTTP 503 on the free tier. If the fallback fails too, the run still ends in escalate.
+  fallback_model_id: gemini-3.7-flash
   gemini:
     model_id: gemini-3.7-flash
     temperature: 0.0
@@ -25,7 +28,8 @@ model:
     reasoning_effort: low   # gpt-oss only
   aux_model:                # side calls such as the explanation judge (a different model family from the agent)
     provider: cloudflare
-    model_id: "@cf/zai-org/glm-5.3-flash"
+    # Llama 3.3 70B since 2026-11-24 (GLM-5.3 Flash was deprecated by Cloudflare on 2026-11-20).
+    model_id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
   recordings_dir: evals/recordings
 
 budgets:
@@ -48,11 +52,14 @@ paths:
   database: data/fraud.db
   sessions: data/sessions
   runs: data/runs
+  eval_runs: evals/runs        # experiment results, one file per model per run
+  models: config/models.yaml  # model registry
 
 observability:
   enabled: false
-  otlp_endpoint: http://localhost:6006/v1/traces
-  service_name: fraud-alert-investigator
+  tracking_uri: http://localhost:5000       # MLflow tracking server; MLFLOW_TRACKING_URI overrides
+  experiment: fraud-alert-investigator     # traces of investigated alerts
+  eval_experiment: fraud-alert-evals       # one run per evaluated model (run_evals.py --mlflow)
 
 # Price per one million tokens, used for cost per alert (AUD). A model without an entry reports
 # cost as unknown. Add gemini-3.5-* prices from https://ai.google.dev/gemini-api/docs/pricing.

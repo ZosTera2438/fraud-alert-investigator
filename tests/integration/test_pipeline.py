@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
+import pytest
+
 from fraud_investigator.db import session
-from fraud_investigator.graph import InvestigationPipeline
+from fraud_investigator.graph import InvestigationPipeline, RunBusyError
 from fraud_investigator.settings import Settings
 
 APPROVE = {"approved": True, "approver": "ana", "note": "confirmed"}
@@ -54,6 +57,40 @@ def test_rejected_block_becomes_escalate(settings: Settings, cases: dict) -> Non
     done = pipeline.resume(alert_id, REJECT)
     assert done.report.recommendation == "escalate" and done.report.decision_source == "analyst"
     assert card_status(settings.database_path, alert_id) == "active"
+
+
+def test_second_answer_while_the_first_runs_is_refused(settings: Settings, cases: dict) -> None:
+    """Approve is still finishing (a live model takes seconds) when reject arrives: reject must not run."""
+    alert_id = cases["card_testing"][1]["alert_id"]
+    pipeline = InvestigationPipeline(settings)
+    pipeline.start(alert_id)
+
+    acting, release = threading.Event(), threading.Event()
+    execute = pipeline.actions.execute
+
+    def slow_execute(*args, **kwargs):  # type: ignore[no-untyped-def]
+        acting.set()
+        release.wait(10)
+        return execute(*args, **kwargs)
+
+    pipeline.actions.execute = slow_execute  # type: ignore[method-assign]
+    results: dict[str, object] = {}
+    first = threading.Thread(target=lambda: results.update(approve=pipeline.resume(alert_id, APPROVE)))
+    first.start()
+    assert acting.wait(10)
+    with pytest.raises(RunBusyError):
+        pipeline.resume(alert_id, REJECT)
+    release.set()
+    first.join(10)
+
+    assert results["approve"].report.recommendation == "block"  # type: ignore[attr-defined]
+    with pytest.raises(KeyError):  # once finished, the run is answered for good
+        pipeline.resume(alert_id, REJECT)
+    assert count_cases(settings.database_path, alert_id) == 1
+    assert card_status(settings.database_path, alert_id) == "blocked"
+    with session(settings.database_path) as conn:
+        status = conn.execute("SELECT status FROM alerts WHERE id=?", (alert_id,)).fetchone()[0]
+    assert status == "closed_blocked"
 
 
 def test_resume_after_restart_uses_session_files(settings: Settings, cases: dict) -> None:

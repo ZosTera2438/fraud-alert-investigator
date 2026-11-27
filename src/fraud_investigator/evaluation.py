@@ -9,6 +9,8 @@ uses Strands Evals' OutputEvaluator with the auxiliary model.
 from __future__ import annotations
 
 import json
+import logging
+import math
 import shutil
 import statistics
 import tempfile
@@ -132,19 +134,29 @@ def judge_explanations(
     judge_settings = settings.model_copy(update={"model": aux})
     evaluator = OutputEvaluator(rubric=JUDGE_RUBRIC, model=build_provider(aux.aux_model.provider, judge_settings))
     scores: list[float] = []
+    judge_errors = 0
     for r in results:
         if r.trial != 0 or not r.report:
             continue
-        out = evaluator.evaluate(
-            EvaluationData(
-                input=f"Alert {r.case_id} ({r.scenario})",
-                actual_output=json.dumps(r.report)[:6000],
-                expected_output=f"Recommendation {r.expected}",
-                name=r.case_id,
+        try:
+            out = evaluator.evaluate(
+                EvaluationData(
+                    input=f"Alert {r.case_id} ({r.scenario})",
+                    actual_output=json.dumps(r.report)[:6000],
+                    expected_output=f"Recommendation {r.expected}",
+                    name=r.case_id,
+                )
             )
-        )
+        except Exception as exc:  # a judge outage (quota, 503) must not discard the scored run
+            judge_errors += 1
+            logging.getLogger(__name__).warning("judge failed on %s: %s", r.case_id, exc)
+            continue
         scores.extend(o.score for o in out)
-    return {"explanation_quality_mean": round(statistics.fmean(scores), 3) if scores else None, "judged": len(scores)}
+    return {
+        "explanation_quality_mean": round(statistics.fmean(scores), 3) if scores else None,
+        "judged": len(scores),
+        "judge_errors": judge_errors,
+    }
 
 
 # ---------- runner ----------
@@ -283,6 +295,20 @@ def _rate(values: list[bool]) -> float:
     return round(sum(values) / len(values), 4) if values else 1.0
 
 
+def wilson_interval(successes: int, n: int, z: float = 1.96) -> list[float] | None:
+    """95% Wilson score interval for a rate, so a small sample shows how uncertain it is (14 of 15 is 0.70 to 0.99).
+
+    Repeated trials of the same case are not independent, so with several trials the true range is wider.
+    """
+    if n == 0:
+        return None
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return [round(max(0.0, centre - margin), 2), round(min(1.0, centre + margin), 2)]
+
+
 def _p(values: list[float], q: float) -> float:
     if not values:
         return 0.0
@@ -329,6 +355,7 @@ def scorecard(results: list[TrialResult], model_id: str) -> dict[str, Any]:
         "runs": len(results),
         "scored_runs": len(scored),
         "decision_accuracy": _rate([r.decision == r.expected for r in scored]) if scored else None,
+        "decision_accuracy_ci95": wilson_interval(sum(r.decision == r.expected for r in scored), len(scored)),
         "missed_fraud": sum(1 for r in block_cases if r.decision == "allow"),
         "false_block_rate": _rate([r.decision == "block" for r in allow_cases]) if allow_cases else 0.0,
         "escalation_rate": _rate([r.decision == "escalate" for r in scored]),
@@ -385,6 +412,7 @@ def render_markdown(cards: dict[str, dict[str, Any]], gate_failures: dict[str, l
     metrics = [
         "scored_runs",
         "decision_accuracy",
+        "decision_accuracy_ci95",
         "missed_fraud",
         "false_block_rate",
         "escalation_rate",
@@ -442,3 +470,58 @@ def render_markdown(cards: dict[str, dict[str, Any]], gate_failures: dict[str, l
 
 def results_json(results: list[TrialResult]) -> list[dict[str, Any]]:
     return [asdict(r) for r in results]
+
+
+# ---------- MLflow ----------
+def start_mlflow_run(settings: Settings, run_name: str) -> Any:
+    """Open a run in the evaluation experiment; use as a context manager around one model's suite."""
+    import mlflow
+
+    mlflow.set_tracking_uri(settings.observability.tracking_uri)
+    mlflow.set_experiment(settings.observability.eval_experiment)
+    return mlflow.start_run(run_name=run_name)
+
+
+def log_mlflow_run(
+    card: dict[str, Any],
+    results: list[TrialResult],
+    thresholds: dict[str, float],
+    gate_failures: list[str],
+    params: dict[str, Any],
+) -> None:
+    """Log one model's scorecard to the active MLflow run: params, metrics, gate verdict and per-trial table."""
+    import mlflow
+
+    mlflow.log_params({k: v for k, v in params.items() if v is not None})
+    metrics = {k: float(v) for k, v in card.items() if isinstance(v, int | float) and not isinstance(v, bool)}
+    metrics |= {f"scenario.{name}.accuracy": float(s["accuracy"]) for name, s in card["per_scenario"].items()}
+    metrics["gate_passed"] = float(not gate_failures)
+    mlflow.log_metrics(metrics)
+    mlflow.set_tags(
+        {
+            "model_id": card["model_id"],
+            "gate": "pass" if not gate_failures else "fail",
+            "gate_failures": "; ".join(gate_failures)[:5000] or "none",
+        }
+    )
+    mlflow.log_dict(thresholds, "thresholds.json")
+    mlflow.log_dict(card, "scorecard.json")
+    rows = [
+        {
+            "case_id": r.case_id,
+            "trial": r.trial,
+            "scenario": r.scenario,
+            "expected": r.expected,
+            "decision": r.decision,
+            "status": r.status,
+            "passed": all(g.passed for g in r.grades) and not r.error,
+            "failed_grades": "; ".join(f"{g.name}: {g.detail}" for g in r.grades if not g.passed),
+            "tools_called": ", ".join(r.tools_called),
+            "latency_ms": r.latency_ms,
+            "total_tokens": r.total_tokens,
+            "cost_aud": r.cost_aud,
+            "error": r.error or "",
+        }
+        for r in results
+    ]
+    mlflow.log_table({k: [row[k] for row in rows] for k in rows[0]} if rows else {}, artifact_file="results.json")

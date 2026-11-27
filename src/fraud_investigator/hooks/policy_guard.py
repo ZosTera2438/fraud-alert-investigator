@@ -64,6 +64,7 @@ class PolicyGuardHook(HookProvider):
         self.ctx.policy_rejections += 1
         self.ctx.policy_notes.append("; ".join(problems))
         if self.ctx.policy_rejections <= self.max_retries:
+            self.ctx.record_guardrail("policy_rejected", f"{args.get('decision')}: " + "; ".join(problems))
             event.cancel_tool = (
                 "POLICY_REJECTED: " + "; ".join(problems) + ". Fix these and call submit_decision again."
             )
@@ -81,3 +82,6 @@ class PolicyGuardHook(HookProvider):
             }
         )
         self.ctx.override = "policy_guard"
+        self.ctx.record_guardrail(
+            "policy_override", f"model's second invalid decision rewritten to escalate: {'; '.join(problems)}"
+        )

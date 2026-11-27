@@ -1,6 +1,6 @@
 # Cloudflare Workers AI versus Gemini (live sample, 11 November 2026)
 
-Same 3 golden cases (GLD-007 account takeover: block, GLD-019 high-risk merchant: escalate, GLD-043 legitimate traveller: allow), 1 trial each, no model fallback, all run on 11 November 2026. Three alerts is a smoke test, not a benchmark.
+Same 3 golden cases (GLD-007 account takeover: block, GLD-019 high-risk merchant: escalate, GLD-043 legitimate traveller: allow), 1 trial each, no model fallback, all run on 11 November 2026. A three-alert screen: it rules models out before the confirmation run.
 
 - Cost: Workers AI list prices at 1 USD = 1.53 AUD. The run records only total tokens, so the DeepSeek and GLM costs assume the 95:5 input to output split measured on gpt-oss. Gemini ran on the free tier.
 - gpt-oss-120b (reasoning_effort low) skipped `get_customer_profile` on two alerts and escalated the traveller; it also wrote the structured report two or three times per alert. DeepSeek and GLM called every required tool and wrote it once (DeepSeek twice on GLD-019).

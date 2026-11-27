@@ -101,21 +101,28 @@ CREATE TABLE IF NOT EXISTS audit_log (
     arguments_hash TEXT,
     result_status TEXT NOT NULL,
     detail TEXT,
-    timestamp TEXT NOT NULL
+    timestamp TEXT NOT NULL,
+    trace_id TEXT
 );
 """
 
 
-def connect(path: Path | str) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(path), timeout=10, check_same_thread=False)
+def connect(path: Path | str, *, read_only: bool = False) -> sqlite3.Connection:
+    """Open the database. With read_only, SQLite itself refuses every write (the data tools use this)."""
+    if read_only:
+        conn = sqlite3.connect(
+            f"{Path(path).absolute().as_uri()}?mode=ro", uri=True, timeout=10, check_same_thread=False
+        )
+    else:
+        conn = sqlite3.connect(str(path), timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 @contextmanager
-def session(path: Path | str) -> Iterator[sqlite3.Connection]:
-    conn = connect(path)
+def session(path: Path | str, *, read_only: bool = False) -> Iterator[sqlite3.Connection]:
+    conn = connect(path, read_only=read_only)
     try:
         yield conn
         conn.commit()
@@ -125,3 +132,15 @@ def session(path: Path | str) -> Iterator[sqlite3.Connection]:
 
 def create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+
+
+def ensure_audit_trace_column(conn: sqlite3.Connection) -> None:
+    """Add audit_log.trace_id to a database generated before the column existed."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(audit_log)")}
+    if "trace_id" in columns:
+        return
+    try:
+        conn.execute("ALTER TABLE audit_log ADD COLUMN trace_id TEXT")
+    except sqlite3.OperationalError as exc:  # another thread added it first
+        if "duplicate column" not in str(exc):
+            raise

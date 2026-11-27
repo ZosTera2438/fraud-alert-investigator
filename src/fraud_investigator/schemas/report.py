@@ -13,7 +13,7 @@ Confidence = Literal["low", "medium", "high"]
 
 class SignalResult(BaseModel):
     name: str
-    kind: Literal["risk", "combination", "mitigation", "model"] = "risk"
+    kind: Literal["risk", "combination", "mitigation"] = "risk"
     fired: bool
     points: int
     evidence_id: str | None = None
@@ -26,8 +26,6 @@ class RiskAssessment(BaseModel):
     score: int = Field(ge=0, le=100)
     band: Decision
     signals: list[SignalResult]
-    rule_score: int
-    model_probability: float | None = None
     incomplete: bool = False
     missing_sources: list[str] = Field(default_factory=list)
     failed_sources: list[str] = Field(default_factory=list)

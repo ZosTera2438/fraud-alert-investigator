@@ -10,6 +10,8 @@ COPY config ./config
 COPY data/generate.py ./data/generate.py
 COPY evals ./evals
 COPY ui ./ui
+# The database lives in its own folder so compose can share it between the api and the tool server as one volume.
+ENV FRAUD_DATABASE=/app/data/db/fraud.db
 RUN python data/generate.py --seed 42
 EXPOSE 8000
 CMD ["uvicorn", "fraud_investigator.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

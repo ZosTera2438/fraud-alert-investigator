@@ -6,6 +6,7 @@ fraud-investigator run ALT-000001                # prompts for approval when the
 fraud-investigator run ALT-000001 --approve      # answer the approval automatically
 fraud-investigator approve ALT-000001 --approver me [--reject]   # resume a paused run
 fraud-investigator hello                         # one-line check that the configured model answers
+fraud-investigator judge ALT-000007              # online evaluation: the judge model reviews a finished run
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--seed", type=int, default=42)
     sub.add_parser("list")
     sub.add_parser("hello")
+    j = sub.add_parser("judge", help="have the judge model review a finished investigation")
+    j.add_argument("alert_id")
+    j.add_argument("--judge", help="registry name of the judge model (default: the aux model)")
     r = sub.add_parser("run")
     r.add_argument("alert_id")
     r.add_argument("--approve", action="store_true")
@@ -57,6 +61,19 @@ def main(argv: list[str] | None = None) -> int:
         from .datagen import generate
 
         print(generate(get_settings().database_path, project_root() / "evals" / "cases", seed=args.seed))
+        return 0
+    if args.command == "judge":
+        from .experiments import load_registry
+        from .quality import judge_investigation
+
+        settings = get_settings()
+        judge = args.judge or next(
+            (m.name for m in load_registry(settings) if m.model_id == settings.model.aux_model.model_id), None
+        )
+        if judge is None:
+            print("No registry model matches the aux model; pass --judge <name> (see config/models.yaml).")
+            return 1
+        print(json.dumps(judge_investigation(args.alert_id, judge, settings), indent=2))
         return 0
     if args.command == "hello":
         from strands import Agent

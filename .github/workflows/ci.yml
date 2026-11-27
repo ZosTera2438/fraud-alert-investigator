@@ -4,19 +4,24 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Golden case IDs for the live evaluation (each one is a live call; ~15 a day fit the free quota)"
+        default: "GLD-007,GLD-019,GLD-043"
 
 jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      FRAUD_MODEL_PROVIDER: scripted
+      FRAUD_MODEL_PROVIDER: scripted   # unit and integration tests use an offline stand-in, never a live model
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
       - name: Install
-        run: uv sync --extra evals
+        run: uv sync
       - name: Lint
         run: |
           uv run ruff check src tests evals data ui
@@ -25,10 +30,33 @@ jobs:
         run: uv run pyright
       - name: Tests
         run: uv run pytest
+
+  live-eval:
+    # Smoke test on the real model: three alerts (one block, one escalate, one allow) keep each pull request
+    # inside the free Workers AI quota. The release gate is the 15-alert confirmation set, run by hand before a release.
+    needs: test
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    env:
+      FRAUD_MODEL_PROVIDER: cloudflare
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CASES: ${{ github.event.inputs.cases || 'GLD-007,GLD-019,GLD-043' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync
       - name: Generate data
         run: uv run python data/generate.py --seed 42
-      - name: Evaluation and release gate
-        run: uv run python evals/run_evals.py --provider scripted --trials 3 --gate --quiet
+      - name: Live smoke test (3 alerts)
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: uv run python evals/run_evals.py --model deepseek-v4.1-flash --cases "$CASES" --sets golden --trials 1 --gate --quiet
+      - name: No credentials
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "::warning::CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN secrets are not set; the live smoke test was skipped."
       - name: Upload scorecard
         if: always()
         uses: actions/upload-artifact@v4

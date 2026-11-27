@@ -41,7 +41,7 @@ def build_investigator(ctx: RunContext, model: Model, tools: list[Any], db_path:
         system_prompt=load_prompt("investigator"),
         tools=tools,
         hooks=[
-            RedactionHook(),
+            RedactionHook(ctx),
             AlertScopeHook(ctx),
             BudgetHook(ctx),
             EvidenceHook(ctx, "investigator"),

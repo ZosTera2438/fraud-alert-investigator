@@ -10,7 +10,7 @@ from typing import Any
 
 from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent, HookProvider, HookRegistry
 
-from ..db import session
+from ..db import ensure_audit_trace_column, session
 from ..state import RunContext, ToolCallRecord
 from ..tools.evidence import TOOL_SOURCES
 
@@ -44,6 +44,7 @@ class AlertScopeHook(HookProvider):
             event.cancel_tool = (
                 f"OUT_OF_SCOPE: this investigation may only read customer {customer}. Do not query other customers."
             )
+            self.ctx.record_guardrail("out_of_scope", f"{name} asked for customer {args['customer_id']}")
             return
         if name == "get_transaction_history":
             args["as_of"] = self.ctx.alert.created_at.isoformat()
@@ -106,7 +107,11 @@ class AuditHook(HookProvider):
             tool=event.tool_use["name"],
             arguments_hash=digest,
             detail=(event.cancel_message or "")[:300],
+            trace_id=self.ctx.trace_id,
         )
+
+
+_MIGRATED: set[str] = set()  # databases already checked for the trace_id column
 
 
 def write_audit(
@@ -118,10 +123,16 @@ def write_audit(
     tool: str | None = None,
     arguments_hash: str | None = None,
     detail: str = "",
+    trace_id: str | None = None,
 ) -> None:
+    """One audit row. trace_id joins the row to its MLflow trace (None while tracing is off)."""
+    key = str(Path(db_path).resolve())
     with session(db_path) as conn:
+        if key not in _MIGRATED:
+            ensure_audit_trace_column(conn)
+            _MIGRATED.add(key)
         conn.execute(
-            "INSERT INTO audit_log (alert_id, step, tool, arguments_hash, result_status, detail, timestamp) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (alert_id, step, tool, arguments_hash, status, detail, datetime.now(UTC).isoformat()),
+            "INSERT INTO audit_log (alert_id, step, tool, arguments_hash, result_status, detail, timestamp, trace_id) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (alert_id, step, tool, arguments_hash, status, detail, datetime.now(UTC).isoformat(), trace_id),
         )

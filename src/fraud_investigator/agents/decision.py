@@ -25,19 +25,20 @@ def decision_context(ctx: RunContext) -> str:
     risk = {
         "score": a.score,
         "band": a.band,
-        "rule_score": a.rule_score,
-        "model_probability": a.model_probability,
         "allowed_decisions": sorted({"escalate"} if ctx.budget.breached else a.allowed_decisions),
         "incomplete": a.incomplete or bool(ctx.budget.breached),
         "missing_sources": a.missing_sources,
         "failed_sources": a.failed_sources,
         "budget_breached": ctx.budget.breached,
-        "fired_evidence_ids": a.fired_evidence_ids,
+        "fired_evidence_ids": sorted(a.fired_evidence_ids),
         "signals": [s.model_dump() for s in a.signals if s.fired],
         "scoring_version": a.scoring_version,
     }
+    # Sorted: the investigator's tools run in parallel, so records arrive in a different order on every run.
+    # A stable prompt keeps decisions reproducible and lets recorded live responses replay.
     index = [
-        {"evidence_id": r.evidence_id, "source": r.source, "status": r.status} for r in ctx.evidence.records.values()
+        {"evidence_id": r.evidence_id, "source": r.source, "status": r.status}
+        for r in sorted(ctx.evidence.records.values(), key=lambda r: r.evidence_id)
     ]
     return (
         f"<risk_assessment>{json.dumps(risk)}</risk_assessment>\n"
@@ -70,7 +71,7 @@ def build_decision_agent(ctx: RunContext, model: Model, settings: Settings, db_p
         tools=[make_decision_tool(ctx)],
         structured_output_model=ReportDraft,
         hooks=[
-            RedactionHook(),
+            RedactionHook(ctx),
             BudgetHook(ctx),
             PolicyGuardHook(ctx, settings.policy.max_policy_retries),
             ApprovalHook(ctx, settings.policy.approval_amount_threshold),

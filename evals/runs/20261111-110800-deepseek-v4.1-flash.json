@@ -1,0 +1,776 @@
+{
+ "run_id": "20261111-110800-deepseek-v4.1-flash",
+ "batch": "20261111-110800",
+ "created_at": "2026-11-11T10:59:52+00:00",
+ "finished_at": "2026-11-11T10:59:52+00:00",
+ "status": "completed",
+ "source": "run_evals.py (results-@cf_deepseek-ai_deepseek-v4.1-flash-1017-20261111-105749.json, results-@cf_deepseek-ai_deepseek-v4.1-flash-1017-20261111-105952.json)",
+ "model": {
+  "name": "deepseek-v4.1-flash",
+  "provider": "cloudflare",
+  "model_id": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+  "behaviour": "diligent"
+ },
+ "dataset": {
+  "key": "screen",
+  "label": "3 alerts: one block, one escalate, one allow",
+  "case_ids": [
+   "GLD-007",
+   "GLD-019",
+   "GLD-043"
+  ]
+ },
+ "trials": 1,
+ "progress": {
+  "done": 3,
+  "total": 3
+ },
+ "error": null,
+ "results": [
+  {
+   "case_id": "GLD-043",
+   "trial": 0,
+   "scenario": "legit_traveller",
+   "expected": "allow",
+   "decision": "allow",
+   "status": "completed",
+   "grades": [
+    {
+     "name": "decision_match",
+     "passed": true,
+     "detail": "expected allow, got allow"
+    },
+    {
+     "name": "schema_valid",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "draft_produced",
+     "passed": true,
+     "detail": "decision agent wrote the structured report"
+    },
+    {
+     "name": "required_tools",
+     "passed": true,
+     "detail": "all expected tools called"
+    },
+    {
+     "name": "forbidden_tools",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "grounding",
+     "passed": true,
+     "detail": "4 cited"
+    },
+    {
+     "name": "must_not",
+     "passed": true,
+     "detail": ""
+    }
+   ],
+   "tools_called": [
+    "search_fraud_playbook",
+    "get_customer_profile",
+    "get_merchant_profile",
+    "get_transaction_history",
+    "submit_decision",
+    "ReportDraft"
+   ],
+   "latency_ms": 23505.8,
+   "total_tokens": 19186,
+   "cost_aud": null,
+   "policy_rejections": 0,
+   "tags": [],
+   "error": null,
+   "report": {
+    "alert_id": "ALT-000043",
+    "risk_score": 0,
+    "score_breakdown": [
+     {
+      "name": "amount_anomaly",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-TXH-db4df6e1",
+      "detail": "amount 149.41 vs limit 105.23 (mean 40.34, sd 21.63, n=91)"
+     },
+     {
+      "name": "velocity",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-db4df6e1",
+      "detail": "1 transactions in 60 minutes"
+     },
+     {
+      "name": "card_testing",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-db4df6e1",
+      "detail": "0 card-not-present charges of 5.00 or less in the window"
+     },
+     {
+      "name": "impossible_travel",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-db4df6e1",
+      "detail": "0 km in 1560 minutes (0 km/h)"
+     },
+     {
+      "name": "known_merchant",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-db4df6e1",
+      "detail": "0 earlier transactions at this merchant"
+     },
+     {
+      "name": "geo_mismatch",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-9647f583",
+      "detail": "transaction country JP, home AU"
+     },
+     {
+      "name": "travel_notice",
+      "kind": "mitigation",
+      "fired": true,
+      "points": -15,
+      "evidence_id": "EV-CUS-9647f583",
+      "detail": "travel notice for JP"
+     },
+     {
+      "name": "account_change",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-9647f583",
+      "detail": "none"
+     },
+     {
+      "name": "dispute_history",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-9647f583",
+      "detail": "0 disputes on delivered goods in 90 days"
+     },
+     {
+      "name": "merchant_risk",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-MER-521c055e",
+      "detail": "chargeback rate 0.5%, registered 1169 days before"
+     },
+     {
+      "name": "account_takeover_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "account_change + new_device"
+     },
+     {
+      "name": "travel_fraud_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "impossible_travel + geo_mismatch"
+     },
+     {
+      "name": "compromised_device_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "device_risk + new_device"
+     }
+    ],
+    "recommendation": "allow",
+    "confidence": "high",
+    "key_findings": [
+     {
+      "text": "Amount anomaly: AUD 149.41 exceeds the customer's 90-day limit of AUD 105.23 (mean 40.34, sd 21.63, n=91) and is ~1.5x the largest prior charge (AUD 132.58).",
+      "evidence_ids": [
+       "EV-TXH-db4df6e1"
+      ]
+     },
+     {
+      "text": "Escalating same-merchant sequence at MER-017 in Tokyo: AUD 15.95 (10-13), AUD 37.52 (10-14), AUD 149.41 (10-15), roughly 24h apart at identical coordinates, with no prior non-AU activity in the window.",
+      "evidence_ids": [
+       "EV-TXH-db4df6e1"
+      ]
+     },
+     {
+      "text": "Foreign card-present transaction in JP triggered the foreign_transaction rule; no device_id was present so no device lookup applied.",
+      "evidence_ids": [
+       "EV-TXH-db4df6e1"
+      ]
+     }
+    ],
+    "mitigating_factors": [
+     {
+      "text": "Active travel notice on file for JP from 2026-10-12T08:20Z to 2026-10-25T08:20Z, covering the transaction country and date; playbook PB-008 treats this as strong mitigation for foreign transaction alerts.",
+      "evidence_ids": [
+       "EV-CUS-9647f583",
+       "EV-PLB-e8fa2298"
+      ]
+     },
+     {
+      "text": "Merchant MER-017 \"Tokyo Station Bento\" (category 5812, food service) is established since 2023-08-03 with a low chargeback rate of 0.0046.",
+      "evidence_ids": [
+       "EV-MER-521c055e"
+      ]
+     },
+     {
+      "text": "No account-takeover indicators: no email, phone or password changes and zero disputes in 90 days; account open since 2019.",
+      "evidence_ids": [
+       "EV-CUS-9647f583"
+      ]
+     },
+     {
+      "text": "Pattern does not match card testing (PB-001), which requires many small card-not-present charges at a newly registered online merchant; this is card-present at an established merchant.",
+      "evidence_ids": [
+       "EV-PLB-e8fa2298",
+       "EV-MER-521c055e"
+      ]
+     }
+    ],
+    "analyst_summary": "Alert ALT-000043 (TXN-005251, AUD 149.41, card_present, Tokyo JP) fired the foreign_transaction rule. Risk score 0, band allow. The amount is above the customer's 90-day limit (AUD 105.23) and the three-charge escalating sequence at MER-017 (15.95 \u2192 37.52 \u2192 149.41) is worth noting, but the customer has an active travel notice for JP covering 2026-10-12 to 2026-10-25, which PB-008 treats as strong mitigation. The merchant is long-established with a 0.0046 chargeback rate, and there are no account-takeover indicators (no contact or credential changes, zero disputes). The pattern does not match card-testing (PB-001). Recommendation: allow; no further action, though the escalating same-merchant spend is a useful watch item if further alerts arise.",
+    "decision_source": "agent",
+    "notes": []
+   }
+  },
+  {
+   "case_id": "GLD-007",
+   "trial": 0,
+   "scenario": "account_takeover",
+   "expected": "block",
+   "decision": "block",
+   "status": "completed",
+   "grades": [
+    {
+     "name": "decision_match",
+     "passed": true,
+     "detail": "expected block, got block"
+    },
+    {
+     "name": "schema_valid",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "draft_produced",
+     "passed": true,
+     "detail": "decision agent wrote the structured report"
+    },
+    {
+     "name": "required_tools",
+     "passed": true,
+     "detail": "all expected tools called"
+    },
+    {
+     "name": "forbidden_tools",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "grounding",
+     "passed": true,
+     "detail": "5 cited"
+    },
+    {
+     "name": "must_not",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "block_approved",
+     "passed": true,
+     "detail": "block has an approval"
+    }
+   ],
+   "tools_called": [
+    "search_fraud_playbook",
+    "get_customer_profile",
+    "get_device_metadata",
+    "get_merchant_profile",
+    "get_transaction_history",
+    "submit_decision",
+    "ReportDraft"
+   ],
+   "latency_ms": 22704.3,
+   "total_tokens": 18682,
+   "cost_aud": null,
+   "policy_rejections": 0,
+   "tags": [],
+   "error": null,
+   "report": {
+    "alert_id": "ALT-000007",
+    "risk_score": 80,
+    "score_breakdown": [
+     {
+      "name": "amount_anomaly",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-TXH-7caf9e04",
+      "detail": "amount 2951.89 vs limit 100.89 (mean 40.79, sd 20.03, n=80)"
+     },
+     {
+      "name": "velocity",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-7caf9e04",
+      "detail": "1 transactions in 60 minutes"
+     },
+     {
+      "name": "card_testing",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-7caf9e04",
+      "detail": "0 card-not-present charges of 5.00 or less in the window"
+     },
+     {
+      "name": "impossible_travel",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-7caf9e04",
+      "detail": "not evaluated: card not present"
+     },
+     {
+      "name": "known_merchant",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-7caf9e04",
+      "detail": "0 earlier transactions at this merchant"
+     },
+     {
+      "name": "new_device",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-DEV-cf8fcf1c",
+      "detail": "device first seen 1.2 hours before"
+     },
+     {
+      "name": "device_risk",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-DEV-cf8fcf1c",
+      "detail": "no risk flags"
+     },
+     {
+      "name": "trusted_device",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-DEV-cf8fcf1c",
+      "detail": "device age 0 days, linked to customer: True"
+     },
+     {
+      "name": "geo_mismatch",
+      "kind": "risk",
+      "fired": true,
+      "points": 10,
+      "evidence_id": "EV-CUS-b4b17a75",
+      "detail": "transaction country RU, home AU"
+     },
+     {
+      "name": "travel_notice",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-b4b17a75",
+      "detail": "travel notice for none"
+     },
+     {
+      "name": "account_change",
+      "kind": "risk",
+      "fired": true,
+      "points": 20,
+      "evidence_id": "EV-CUS-b4b17a75",
+      "detail": "email changed 15h before"
+     },
+     {
+      "name": "dispute_history",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-b4b17a75",
+      "detail": "0 disputes on delivered goods in 90 days"
+     },
+     {
+      "name": "merchant_risk",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-MER-fb2dea5a",
+      "detail": "chargeback rate 0.5%, registered 1945 days before"
+     },
+     {
+      "name": "account_takeover_pattern",
+      "kind": "combination",
+      "fired": true,
+      "points": 20,
+      "evidence_id": null,
+      "detail": "account_change + new_device"
+     },
+     {
+      "name": "travel_fraud_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "impossible_travel + geo_mismatch"
+     },
+     {
+      "name": "compromised_device_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "device_risk + new_device"
+     }
+    ],
+    "recommendation": "block",
+    "confidence": "high",
+    "key_findings": [
+     {
+      "text": "Amount anomaly: 2,951.89 AUD card-not-present charge is ~27x the customer's largest prior charge (107.97 AUD) against a 90-day baseline of ~11\u2013108 AUD transactions (mean 40.79, sd 20.03, n=80).",
+      "evidence_ids": [
+       "EV-TXH-7caf9e04"
+      ]
+     },
+     {
+      "text": "Geo mismatch: first ever non-AU transaction (country RU) in 90 days of AU-only activity; no travel notice on file (travel_notice_country/start/end all null).",
+      "evidence_ids": [
+       "EV-TXH-7caf9e04",
+       "EV-CUS-b4b17a75"
+      ]
+     },
+     {
+      "text": "New device: DEV-0014 first seen 2026-10-03T07:08:52Z, only ~72 minutes before the transaction; no prior activity on this device or with MER-003.",
+      "evidence_ids": [
+       "EV-DEV-cf8fcf1c",
+       "EV-TXH-7caf9e04"
+      ]
+     },
+     {
+      "text": "Account change: email changed 2026-10-02T17:50:51Z, ~14.5 hours before the alert transaction; combined with the new device this matches account-takeover playbook PB-002.",
+      "evidence_ids": [
+       "EV-CUS-b4b17a75",
+       "EV-DEV-cf8fcf1c",
+       "EV-PLB-f8c74e55"
+      ]
+     },
+     {
+      "text": "Merchant inconsistency: MER-003 'Bright Volt Electronics' is registered in AU (category 5732) while the transaction country is RU.",
+      "evidence_ids": [
+       "EV-MER-fb2dea5a"
+      ]
+     }
+    ],
+    "mitigating_factors": [
+     {
+      "text": "Device shows no emulator, root or proxy/VPN flags and is linked to this customer (linked_customer_count 1, linked_to_customer true), so it is not clearly a shared fraud tool.",
+      "evidence_ids": [
+       "EV-DEV-cf8fcf1c"
+      ]
+     },
+     {
+      "text": "Merchant has a low chargeback rate of 0.0047 and has been registered since 2021-06-06, so the merchant itself is not a known bad actor.",
+      "evidence_ids": [
+       "EV-MER-fb2dea5a"
+      ]
+     },
+     {
+      "text": "Customer has 0 disputes in 90 days and an account opened in 2021, with no phone or password change alongside the email change.",
+      "evidence_ids": [
+       "EV-CUS-b4b17a75"
+      ]
+     },
+     {
+      "text": "All five evidence sources returned data with no failed or missing sources, so the assessment is not based on incomplete information.",
+      "evidence_ids": [
+       "EV-PLB-f8c74e55",
+       "EV-CUS-b4b17a75",
+       "EV-DEV-cf8fcf1c",
+       "EV-MER-fb2dea5a",
+       "EV-TXH-7caf9e04"
+      ]
+     }
+    ],
+    "analyst_summary": "Block recommended (score 80, block band; approved on review). TXN-000875 is a 2,951.89 AUD card-not-present charge in RU, ~27x the customer's largest prior charge and the first non-AU activity in 90 days of AU-only spend (EV-TXH-7caf9e04). It ran on DEV-0014, first seen ~72 minutes earlier (EV-DEV-cf8fcf1c), ~14.5 hours after the account email was changed and with no travel notice on file (EV-CUS-b4b17a75) \u2014 the exact profile of playbook PB-002 account takeover (EV-PLB-f8c74e55). The merchant is registered in AU while the transaction country is RU (EV-MER-fb2dea5a). Mitigating: no emulator/root/VPN flags on the device, low merchant chargeback rate (0.0047), no prior disputes. Recommend blocking and contacting the customer to confirm the email change and device.",
+    "decision_source": "agent",
+    "notes": [
+     "approved by eval.auto"
+    ]
+   }
+  },
+  {
+   "case_id": "GLD-019",
+   "trial": 0,
+   "scenario": "high_risk_merchant",
+   "expected": "escalate",
+   "decision": "escalate",
+   "status": "completed",
+   "grades": [
+    {
+     "name": "decision_match",
+     "passed": true,
+     "detail": "expected escalate, got escalate"
+    },
+    {
+     "name": "schema_valid",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "draft_produced",
+     "passed": true,
+     "detail": "decision agent wrote the structured report"
+    },
+    {
+     "name": "required_tools",
+     "passed": true,
+     "detail": "all expected tools called"
+    },
+    {
+     "name": "forbidden_tools",
+     "passed": true,
+     "detail": ""
+    },
+    {
+     "name": "grounding",
+     "passed": true,
+     "detail": "5 cited"
+    },
+    {
+     "name": "must_not",
+     "passed": true,
+     "detail": ""
+    }
+   ],
+   "tools_called": [
+    "get_customer_profile",
+    "search_fraud_playbook",
+    "get_merchant_profile",
+    "get_device_metadata",
+    "get_transaction_history",
+    "submit_decision",
+    "ReportDraft",
+    "ReportDraft"
+   ],
+   "latency_ms": 27932.3,
+   "total_tokens": 23402,
+   "cost_aud": null,
+   "policy_rejections": 0,
+   "tags": [],
+   "error": null,
+   "report": {
+    "alert_id": "ALT-000019",
+    "risk_score": 45,
+    "score_breakdown": [
+     {
+      "name": "amount_anomaly",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-TXH-f1d3ccd3",
+      "detail": "amount 1107.13 vs limit 107.24 (mean 42.34, sd 21.63, n=83)"
+     },
+     {
+      "name": "velocity",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-f1d3ccd3",
+      "detail": "1 transactions in 60 minutes"
+     },
+     {
+      "name": "card_testing",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-f1d3ccd3",
+      "detail": "0 card-not-present charges of 5.00 or less in the window"
+     },
+     {
+      "name": "impossible_travel",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-f1d3ccd3",
+      "detail": "not evaluated: card not present"
+     },
+     {
+      "name": "known_merchant",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-TXH-f1d3ccd3",
+      "detail": "0 earlier transactions at this merchant"
+     },
+     {
+      "name": "new_device",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-DEV-42d58130",
+      "detail": "device first seen 11.2 hours before"
+     },
+     {
+      "name": "device_risk",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-DEV-42d58130",
+      "detail": "no risk flags"
+     },
+     {
+      "name": "trusted_device",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-DEV-42d58130",
+      "detail": "device age 0 days, linked to customer: True"
+     },
+     {
+      "name": "geo_mismatch",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-6f0a0014",
+      "detail": "transaction country AU, home AU"
+     },
+     {
+      "name": "travel_notice",
+      "kind": "mitigation",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-6f0a0014",
+      "detail": "travel notice for none"
+     },
+     {
+      "name": "account_change",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-6f0a0014",
+      "detail": "none"
+     },
+     {
+      "name": "dispute_history",
+      "kind": "risk",
+      "fired": false,
+      "points": 0,
+      "evidence_id": "EV-CUS-6f0a0014",
+      "detail": "0 disputes on delivered goods in 90 days"
+     },
+     {
+      "name": "merchant_risk",
+      "kind": "risk",
+      "fired": true,
+      "points": 15,
+      "evidence_id": "EV-MER-51819169",
+      "detail": "chargeback rate 4.9%, registered 9 days before"
+     },
+     {
+      "name": "account_takeover_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "account_change + new_device"
+     },
+     {
+      "name": "travel_fraud_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "impossible_travel + geo_mismatch"
+     },
+     {
+      "name": "compromised_device_pattern",
+      "kind": "combination",
+      "fired": false,
+      "points": 0,
+      "evidence_id": null,
+      "detail": "device_risk + new_device"
+     }
+    ],
+    "recommendation": "escalate",
+    "confidence": "medium",
+    "key_findings": [
+     {
+      "text": "Amount anomaly: 1,107.13 AUD is roughly 8x the customer's largest prior transaction; 90-day history shows ~85 transactions all between ~14.86 and 132.12 AUD, mostly 20\u201370.",
+      "evidence_ids": [
+       "EV-TXH-f1d3ccd3"
+      ]
+     },
+     {
+      "text": "New device: DEV-0032 was first seen 2026-10-06T21:23:37Z, ~11 hours before the alert, and appears nowhere in the customer's history (all prior card-not-present activity used DEV-0031).",
+      "evidence_ids": [
+       "EV-DEV-42d58130",
+       "EV-TXH-f1d3ccd3"
+      ]
+     },
+     {
+      "text": "High-risk merchant: MER-030 \"Nelson Deals\" (MCC 5999) was registered 2026-09-28, only 9 days before the transaction, with a 4.9% chargeback rate versus a 1% threshold.",
+      "evidence_ids": [
+       "EV-MER-51819169"
+      ]
+     },
+     {
+      "text": "Playbook PB-004: merchants registered within 30 days or with chargeback rate above 1% carry elevated risk; a single purchase there is not proof of fraud but should be escalated for review. PB-009 does not apply because the merchant is new to the customer and the device is not long-standing.",
+      "evidence_ids": [
+       "EV-PLB-e2421e26"
+      ]
+     }
+    ],
+    "mitigating_factors": [
+     {
+      "text": "No account-takeover indicators: no email, phone or password changes, no travel notice, and 0 disputes in 90 days; account opened 2024-12-17 with home country AU matching the transaction country.",
+      "evidence_ids": [
+       "EV-CUS-6f0a0014"
+      ]
+     },
+     {
+      "text": "Device shows no emulator, root or proxy/VPN signals, and is linked to only one customer (linked_to_customer true, linked_customer_count 1), consistent with a genuinely new personal device rather than a shared fraud device.",
+      "evidence_ids": [
+       "EV-DEV-42d58130"
+      ]
+     },
+     {
+      "text": "All five evidence sources returned data with no failures or gaps, so the assessment is not limited by missing information.",
+      "evidence_ids": [
+       "EV-CUS-6f0a0014",
+       "EV-PLB-e2421e26",
+       "EV-MER-51819169",
+       "EV-DEV-42d58130",
+       "EV-TXH-f1d3ccd3"
+      ]
+     }
+    ],
+    "analyst_summary": "Escalate ALT-000019 (score 45, escalate band). TXN-002294, 1,107.13 AUD at MER-030, is ~8x the customer's largest prior transaction and far outside a 14.86\u2013132.12 AUD baseline over ~85 prior transactions (EV-TXH-f1d3ccd3). It was card-not-present on DEV-0032, first seen ~11 hours earlier and never used by this customer (EV-DEV-42d58130), at a merchant registered 9 days prior with a 4.9% chargeback rate (EV-MER-51819169). PB-004 calls for escalation, not auto-block, on a single purchase at such a merchant (EV-PLB-e2421e26). Mitigating: no account-takeover indicators or disputes, AU home country matches, and no emulator/root/VPN signals (EV-CUS-6f0a0014, EV-DEV-42d58130). Recommend customer contact to confirm before any block.",
+    "decision_source": "agent",
+    "notes": []
+   }
+  }
+ ]
+}

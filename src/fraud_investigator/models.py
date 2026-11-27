@@ -2,7 +2,7 @@
 
 The provider comes from configuration, so the agents never import a provider.
 `FallbackModel` switches to the secondary provider when the primary is rate
-limited or unreachable, and records the switch on the current trace span.
+limited or unreachable, and records the switch on the current MLflow span.
 `RecordingModel` and `ReplayModel` capture live responses so continuous
 integration can rerun the evaluation set without a network.
 """
@@ -18,7 +18,6 @@ from collections.abc import AsyncGenerator, AsyncIterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from opentelemetry import trace
 from pydantic import BaseModel
 from strands.models.model import Model
 from strands.types.content import Messages
@@ -26,6 +25,7 @@ from strands.types.exceptions import ModelThrottledException
 from strands.types.streaming import StreamEvent
 from strands.types.tools import ToolSpec
 
+from .observability import span_event
 from .scripted_model import Behaviour, ScriptedModel
 from .settings import ProviderName, Settings, get_settings
 
@@ -167,25 +167,34 @@ class FallbackModel(Model):
                 raise
             logger.warning("primary model failed (%s); falling back", exc)
             self.active, self.fell_back = self.secondary, True
-            span = trace.get_current_span()
-            span.set_attribute("fraud.model_fallback", True)
-            span.add_event("model_fallback", {"reason": type(exc).__name__, "to": model_id_of(self.secondary)})
+            span_event("model_fallback", {"reason": type(exc).__name__, "to": model_id_of(self.secondary)})
         async for event in self.active.stream(messages, tool_specs, system_prompt, **kwargs):
             yield event
 
 
 def _request_key(messages: Messages, tool_specs: list[ToolSpec] | None, system_prompt: str | None) -> str:
     # Volatile fields (retrieval timestamps, tool use IDs) are dropped so a replay matches its recording.
+    def block(content: Any) -> str:
+        return _VOLATILE.sub("", json.dumps(content, sort_keys=True, default=str))
+
+    canonical = []
+    for message in messages:
+        content = [block(c) for c in message.get("content", [])]
+        # Parallel tools finish in any order and Strands lists their results in finishing order.
+        if content and all("toolResult" in c for c in message.get("content", [])):
+            content.sort()
+        canonical.append({"role": message.get("role"), "content": content})
     text = json.dumps(
-        {"s": system_prompt, "t": sorted(t["name"] for t in tool_specs or []), "m": messages},
+        {"s": system_prompt, "t": sorted(t["name"] for t in tool_specs or []), "m": canonical},
         sort_keys=True,
-        default=str,
     )
-    text = _VOLATILE.sub("", text)
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
-_VOLATILE = re.compile(r'\\*"(?:retrieved_at|recorded_at|toolUseId|interruptId)\\*":\s*\\*"[^"\\]*\\*"')
+# The approval receipt's who, when and note vary per analyst; whether it was approved still counts.
+_VOLATILE = re.compile(
+    r'\\*"(?:retrieved_at|recorded_at|decided_at|approver|note|toolUseId|interruptId)\\*":\s*\\*"[^"\\]*\\*"'
+)
 
 
 class RecordingModel(Model):

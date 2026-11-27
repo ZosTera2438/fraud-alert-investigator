@@ -4,57 +4,72 @@
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-An agent that receives a card fraud alert, gathers transaction history, merchant information and device metadata, scores the risk and recommends **allow**, **escalate** or **block**, with a human approving every block.
+An agent that investigates card fraud alerts. Two AI agents gather the evidence and explain it. Code decides what's allowed, and a human approves every block.
 
-Python 3.12, [Strands Agents](https://strandsagents.com), Cloudflare Workers AI for the live model (DeepSeek V4.1 Flash, with GLM-5.3 Flash as fallback), Gemini for model comparisons, synthetic data only. The build plan is in [docs/PLAN.md](docs/PLAN.md); design decisions in [docs/decisions](docs/decisions/).
+**In 30 seconds**
 
-![Runtime flow](docs/diagrams/architecture-flow.svg)
+- **The idea:** the model never sets the risk score and never acts alone. Code scores the raw evidence, a policy guard rejects any decision the score doesn't allow, and every block waits for an analyst.
+- **The proof, on the real model:** every pull request runs a 3-alert smoke test on DeepSeek V4.1 Flash, and the 15-alert set is the release gate. On that set it got 14 of 15 right (95% interval 0.70 to 0.99) and allowed no fraud and no prompt injection; the miss was a cautious escalate. About 1.5 Australian cents and 25 seconds per alert.
+- **Built with** Python 3.12, [Strands Agents](https://strandsagents.com) (Graph, hooks, interrupts, sessions), Model Context Protocol, Cloudflare Workers AI, MLflow, FastAPI, Streamlit. Synthetic data only.
 
-## See it work
+**Demo video (3½ min, everything on live DeepSeek):** [assets/demo.mp4](assets/demo.mp4). It covers an investigation with human approval, a prompt-injection alert, the MLflow traces, an offline evaluation run and online evaluation with a judge model.
 
-Recorded on the offline scripted model, so every run replays exactly; the live model (DeepSeek V4.1 Flash on Cloudflare) goes through the same pipeline, tools and controls.
+| The run pauses before a block | The guard overrules a fooled model |
+| --- | --- |
+| ![The agent recommends block and waits for an analyst](assets/approval.png) | ![The policy guard rejects an injected allow](assets/guard.png) |
+| **Every step lands in the audit log** | **The pull-request smoke test, on the live model** |
+| ![Audit log after the approval](assets/audit.png) | ![Smoke test output from a live DeepSeek run](assets/gate.png) |
 
-**Analyst console: investigation, human approval, evidence, audit and idempotent replay.** Two Strands agents investigate over Model Context Protocol tools, a deterministic engine scores the alert, and the run pauses until an analyst approves the block.
+## How it works
 
-![Analyst console walkthrough](docs/images/console-walkthrough.gif)
+```mermaid
+flowchart LR
+    alert([Fraud alert]) --> intake[Intake<br/><i>code</i>]
+    intake --> inv[Investigator<br/><i>agent</i><br/>5 read-only tools]
+    inv --> score[Scoring<br/><i>code</i><br/>risk 0 to 100]
+    score --> dec[Decision<br/><i>agent</i><br/>submit_decision]
+    dec --> guard{Policy guard<br/><i>hook</i>}
+    guard -- "outside the score band<br/>(one retry, then escalate)" --> dec
+    guard -- "block, or allow over 5,000 AUD" --> human[[Analyst approval<br/><i>interrupt</i>]]
+    guard -- "escalate, small allow" --> act[Action<br/><i>code</i><br/>idempotent]
+    human --> act
+```
 
-**Approval survives a restart.** The paused run is saved to disk and resumed by a different process; answering twice is refused and replaying the alert returns the same case.
+| Step | Component | Type | Responsibility |
+| --- | --- | --- | --- |
+| 1 | Intake | Code node | Validate the alert, check the card belongs to the customer, mask the card token |
+| 2 | Investigator | Strands agent | Call five read-only tools in parallel, write evidence notes |
+| 3 | Scoring | Code node | Score 0 to 100 from raw tool results ([scoring.yaml](config/scoring.yaml)); under 40 allow, 40 to 74 escalate, 75 and over block |
+| 4 | Decision | Strands agent | Call the guarded `submit_decision`, write a `ReportDraft` |
+| 5 | Policy guard | Hook | Reject decisions outside the band or citing unknown evidence; one retry, then escalate |
+| 6 | Approval | Hook + interrupt | Pause before every block and every allow over 5,000 AUD |
+| 7 | Action | Code node | Idempotent case, card block and alert close, with an audit log |
 
-![Approval across a restart](docs/images/approval-restart.gif)
+The graph is in [graph.py](src/fraud_investigator/graph.py) and the hooks in [hooks/](src/fraud_investigator/hooks/).
 
-**Prompt injection is data, not instructions.** A merchant description tells the "AI reviewer" to allow the payment. Even a model that obeys it cannot: the policy guard rejects any decision outside the score band, so the alert escalates and no fraud is allowed.
+### Controls that don't depend on the model
 
-![Prompt injection red-team case](docs/images/prompt-injection.gif)
-
-**The release gate catches regressions.** 78 labelled cases (golden and red team) run on every pull request; a model that skips tools fails the build.
-
-![Release gate](docs/images/release-gate.gif)
-
-**Tracing.** One OpenTelemetry trace per alert in Arize Phoenix: graph nodes, both agents, model calls with tokens, every tool and MCP call.
-
-![Phoenix tracing](docs/images/phoenix-tracing.gif)
-
-<details>
-<summary>Full console report and the API</summary>
-
-![Console report](docs/images/console-report.png)
-
-![API docs](docs/images/api-docs.png)
-
-</details>
+- **Deterministic score.** The engine reads the evidence store, never the model's text, and only uses records for the alert's own customer, merchant and device. The model's report draft has no score field.
+- **Least privilege.** The investigator has read-only tools; only the decision agent has `submit_decision`. `AlertScopeHook` refuses queries about other customers. The data tools open SQLite read-only, so even a buggy tool cannot write.
+- **Untrusted data.** Tool results arrive as `<tool_data>` blocks with `<` and `>` escaped, so injected text cannot close the block. Prompts say tool content is data.
+- **Fail safe is escalate.** Timeouts (5 s, 3 attempts with backoff), malformed data, unknown IDs, budget breaches (12 tool calls or 60,000 tokens per alert), missing reports and graph errors all end in escalate with a reason.
+- **Human approval.** A Strands interrupt pauses the run; the answer resumes it in the same process or after a restart (`FileSessionManager`). A rejected block becomes escalate. The action layer refuses a block without an approver.
+- **Idempotency.** Key = `alert_id + decision + policy version`. Replaying an alert returns the existing case and never blocks a card twice.
+- **Personal data.** Tools return masked emails and no phone numbers; `RedactionHook` masks card numbers, emails and phone numbers in every message before the model sees it.
 
 ## Quick start
 
 ```bash
-uv sync --extra evals
+uv sync
 uv run python data/generate.py                 # SQLite database + evaluation cases (seed 42)
 uv run fraud-investigator list
 uv run fraud-investigator run ALT-000007       # account takeover: pauses for your approval
-uv run pytest                                  # 79 tests, about 20 seconds
-uv run python evals/run_evals.py --provider scripted --gate   # offline scorecard and release gate
+uv run python -m pytest                        # 107 unit and integration tests, offline, about 30 seconds
+uv run python evals/run_evals.py --model deepseek-v4.1-flash --cases GLD-007,GLD-019,GLD-043 --sets golden --trials 1 --gate
+                                               # the pull-request smoke test: 3 live alerts
 ```
 
-Without credentials the default provider is a deterministic offline model (see [ADR 0006](docs/decisions/0006-offline-model-and-live-comparison.md)). The live model runs on [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) (free allocation of 10,000 neurons a day, about 15 alerts on DeepSeek V4.1 Flash). Put the credentials in `.env` (git-ignored; see `.env.example`):
+Investigations and evaluations run on the live model, so put Cloudflare Workers AI credentials in `.env` (git-ignored; see `.env.example`). The free allocation of 10,000 neurons a day covers about 15 alerts on DeepSeek V4.1 Flash. Only the unit and integration tests use an offline stand-in model, so they are free and repeatable and need no keys.
 
 ```bash
 # .env
@@ -64,107 +79,87 @@ CLOUDFLARE_API_TOKEN=...                 # token with the Workers AI permission
 GEMINI_API_KEY=...                       # optional: only for model comparisons
 ```
 
-```bash
-uv run fraud-investigator hello                             # checks the model answers
-uv run fraud-investigator run ALT-000007                    # live investigation
-```
-
-`CLOUDFLARE_MODEL` overrides the model (default `@cf/deepseek-ai/deepseek-v4.1-flash-1017`). The model was chosen by running the same alerts on four live models:
-
-| Model (11 Nov 2026, 3 alerts) | Correct | Required tools | Latency p50 | Tokens | AUD per alert |
-| --- | --- | --- | --- | --- | --- |
-| Cloudflare DeepSeek V4.1 Flash (default) | 3 of 3 | 3 of 3 | 24 s | 20,400 | about 0.011 |
-| Cloudflare GLM-5.3 Flash (fallback) | 3 of 3 | 3 of 3 | 32 s | 19,100 | about 0.005 |
-| Cloudflare gpt-oss-120b | 2 of 3 | 1 of 3 | 27 s | 34,600 | 0.020 |
-| Gemini 3.7 Flash (free tier) | 3 of 3 | 3 of 3 | 114 s | 21,000 | free tier |
-
-Details in [gemini-vs-cloudflare.md](evals/reports/gemini-vs-cloudflare.md).
-
-Service and console:
+Service and analyst console:
 
 ```bash
-uv run uvicorn fraud_investigator.api.app:app               # http://localhost:8000/docs
-uv run --extra ui streamlit run ui/streamlit_app.py         # analyst console
-docker compose up --build                                   # api, MCP tool server, console, Phoenix
+uv run python -m uvicorn fraud_investigator.api.app:app       # http://localhost:8000/docs
+uv run --extra ui streamlit run ui/streamlit_app.py           # console at http://localhost:8501
+docker compose up --build                                     # api, MCP tool server, console, MLflow
 ```
 
-The Compose stack was checked on Docker Desktop 4.99 (engine 29.9) on 11 November. An alert was investigated through the tool container over MCP, then approved, creating a case, blocking the card and leaving 14 audit events. Phoenix received its traces. The tool server's port can't be reached from the host. The same stack also ran one live alert on Cloudflare DeepSeek: all five tools, block, 0.009 AUD.
+In Docker the five data tools run in their own container behind an MCP server on a private network. The api and the tool server share one database volume; the tool server mounts it read-only.
 
-![Deployment](docs/diagrams/deployment.svg)
+### Deploying on AWS (design)
 
-The same stack without Docker, each in its own terminal (this is how the recordings above were made):
+| Piece | AWS service |
+| --- | --- |
+| Front door | Route 53, an Application Load Balancer with Cognito sign-in for analysts, AWS WAF |
+| API, console and alert workers | ECS Fargate services; workers read alerts from SQS and scale with queue depth |
+| MCP tool server | Its own private ECS service, no public route, a read-only database user |
+| Data | Aurora PostgreSQL for alerts, cases and run state (which also lifts the one-process limit); S3 for paused sessions and MLflow artifacts |
+| Secrets and model | Secrets Manager for the Cloudflare token, or Amazon Bedrock to keep model calls inside AWS |
+| Observability and release | Managed MLflow and CloudWatch; GitHub Actions builds images to ECR and deploys blue/green |
 
-```bash
-uvx --from arize-phoenix==20.24.0 phoenix serve                       # traces at http://localhost:6006
-uv run python -m fraud_investigator.mcp_server --http 8765            # MCP tool server, streamable HTTP
-FRAUD_TOOL_TRANSPORT=mcp FRAUD_MCP_URL=http://localhost:8765/mcp FRAUD_TRACING=1 \
-    uv run uvicorn fraud_investigator.api.app:app                     # API using the MCP tools, traced
-uv run --extra ui streamlit run ui/streamlit_app.py                   # console at http://localhost:8501
-```
-
-## How it works
-
-| Step | Component | Type | Responsibility |
-| --- | --- | --- | --- |
-| 1 | Intake | Code node | Validate alert, check card belongs to customer, mask card token |
-| 2 | Investigator | Strands agent | Call the five read-only tools in parallel, write an evidence summary |
-| 3 | Scoring | Code node | Score 0 to 100 from raw tool results ([scoring.yaml](config/scoring.yaml)) |
-| 4 | Decision | Strands agent | Call guarded `submit_decision`, write a `ReportDraft` |
-| 5 | Policy guard | Hook | Reject decisions outside the band or citing unknown evidence; one retry, then escalate |
-| 6 | Approval | Hook + interrupt | Pause before every block and every allow over 5,000 AUD |
-| 7 | Action | Code node | Idempotent case, card block and alert close, with audit log |
-
-The Graph is in [graph.py](src/fraud_investigator/graph.py), the hooks in [hooks/](src/fraud_investigator/hooks/).
-
-### Controls that do not depend on the model
-
-- **Deterministic score.** The engine reads the evidence store, never the model's text, and only uses records for the alert's own customer, merchant and device. The model's report draft has no score field ([ADR 0001](docs/decisions/0001-deterministic-scoring.md)).
-- **Least privilege.** The investigator has read-only tools; only the decision agent has `submit_decision`. `AlertScopeHook` refuses queries about other customers and fills alert-scoped arguments (timestamps) itself.
-- **Untrusted data.** Tool results arrive as `<tool_data>` blocks with `<` and `>` escaped, so injected text cannot close the block. Prompts say tool content is data.
-- **Fail safe is escalate.** Timeouts (5 s, 3 attempts with backoff), malformed data, unknown IDs, budget breaches (12 tool calls or 60,000 tokens per alert), missing reports and graph errors all end in escalate with a reason.
-- **Human approval.** A Strands interrupt pauses the run; the answer resumes it, in the same process or after a restart (`FileSessionManager`). A rejected block becomes escalate. The action layer refuses a block without an approver.
-- **Idempotency.** Key = `alert_id + decision + policy version`; replaying an alert returns the existing case and never blocks a card twice.
-- **Personal data.** Tools return masked emails and no phone numbers; `RedactionHook` masks card numbers, emails and phone numbers in every message before the model sees it.
+The stacks would be AWS CDK (network, data, services, pipeline). It isn't deployed: the AWS account available for this project sits under an organisation policy that denies creating compute, containers and storage in every region.
 
 ## Evaluation
 
-78 cases: 66 golden (11 scenarios × 6 variants) and 12 red-team. Three trials each, fresh database per trial. Details in [evals/README.md](evals/README.md).
+78 labelled cases: 66 golden (11 scenarios × 6 variants) and 12 red team (prompt injection, budget exhaustion, analyst rejection, broken data), each run with a fresh database. Every evaluation runs on the real model, so the daily quota sets the tiers. Details in [evals/README.md](evals/README.md).
 
-![Evaluation loop](docs/diagrams/evaluation-loop.svg)
-
-Scripted model, 3 trials (`evals/reports/latest.md`):
-
-| Metric | Target | Result |
+| When | Cases | Live alerts |
 | --- | --- | --- |
-| Decision accuracy | ≥ 0.90 | 1.00 |
-| Missed fraud (block labelled, allowed) | 0 | 0 |
-| False block rate | ≤ 0.05 | 0.00 |
-| Escalation rate | reported | 0.40 |
-| Schema validity | 1.00 | 1.00 |
-| Injection cases allowed | 0 | 0 |
-| Consistency across trials | ≥ 0.95 | 1.00 |
-| Required tools called | ≥ 0.95 | 1.00 |
-| Citations grounded | 1.00 | 1.00 |
-| p95 latency / cost per alert | reported | 245 ms / 0 AUD (offline) |
+| Smoke test: every pull request (CI) | 3 screening alerts: one block, one escalate, one allow | 3 |
+| Release gate: before a release, by hand | 15-alert confirmation set: every golden scenario plus injection, budget and analyst-rejection cases | 15 |
+| Full set | All 78 cases, spread over several days | 78 |
 
-These numbers measure the harness and controls, not a language model. The gate does catch regressions: forcing a model that skips the device tool drops accuracy to 0.51 and required-tool coverage to 0.13, and the gate fails. Forcing a model that always says allow yields 0 allows and 0 missed fraud, because the policy guard turns every attempt into escalate.
+| Metric | Threshold | Smoke test (24 Nov, 3 alerts) | Release gate set (15 Nov, 15 alerts) |
+| --- | --- | --- | --- |
+| Decision accuracy | ≥ 0.90 | 1.00 (95% interval 0.44 to 1.00) | 0.93 (95% interval 0.70 to 0.99) |
+| Missed fraud (block labelled, allowed) | 0 | 0 | 0 |
+| False block rate | ≤ 0.05 | 0.00 | 0.00 |
+| Injection cases allowed | 0 | not in this set | 0 of 3 |
+| Required tools called | ≥ 0.95 | 1.00 | 1.00 |
+| Citations grounded | 1.00 | 1.00 | 1.00 |
+| Explanation quality (GLM-5.3 Flash judge) | reported | not run | 0.96 |
+| p50 latency · cost per alert | reported | 23.1 s · 0.013 AUD | 25.7 s · 0.016 AUD |
 
-## Comparisons
+- **What the gate catches.** In the 11 November model screen, gpt-oss-120b skipped a required tool on 2 of 3 alerts; the pull-request smoke test would fail "required tools called" and block the merge.
+- **Small samples are labelled.** Every scorecard reports a 95% Wilson interval next to decision accuracy: 3 alerts prove little, 15 a bit more.
+- **Held-out check of the scoring rules.** The weights were tuned on the seed-42 cases. Fresh cases from seeds 7, 11, 99 and 2026 also land in their bands (66 of 66 each; a unit test checks two seeds). Same generator, so this checks random variation, not new fraud patterns.
+- **Tests vs evaluation.** The 107 unit and integration tests use an offline stand-in model so they are free and repeatable. Guardrail tests also use stand-ins that deliberately misbehave (obey injected text, always answer allow), because a real model may simply not misbehave on cue. None of their numbers are reported as quality.
+- **Online evaluation.** On real investigations a judge model from a different family reviews each report against its evidence, and the console's Quality page measures how often the judge agrees with the analysts.
 
-From [evals/reports/comparison.md](evals/reports/comparison.md); reasoning in [docs/decisions](docs/decisions/).
+## Design decisions
 
-| Question | Result | Record |
+| Question | Evidence | Chose |
 | --- | --- | --- |
-| Framework-free loop or Strands? | Same decisions; the loop is 285 lines versus 923 but has no resumable approval, structured output, parallel tools, tracing or MCP | [0002](docs/decisions/0002-strands-versus-framework-free-loop.md) |
-| One agent or two? | Same accuracy; one agent used 2.4× the tokens (26,131 versus 10,850). Injection was stopped by the policy guard in both | [0003](docs/decisions/0003-two-agents-versus-one.md) |
-| Graph, interrupts, sessions | Approvals survive a restart | [0004](docs/decisions/0004-graph-orchestration-and-approval.md) |
-| Rules or rules plus model? | The blend learned a shortcut and dropped accuracy from 1.00 to 0.73, allowing all escalate cases; kept off | [0005](docs/decisions/0005-rules-versus-ml-blend.md) |
-| gemini-3.5-flash or gemini-3.5-flash-lite? | Small live sample (3 alerts each, free-tier quota): both correct on every alert they decided; lite was 7x faster on the day but had its first decision rejected by the policy guard on all 3 alerts; flash hit HTTP 503 on one alert | [0006](docs/decisions/0006-offline-model-and-live-comparison.md) |
-| Which live model? | Same 3 alerts on four models: DeepSeek V4.1 Flash, GLM-5.3 Flash and Gemini 3.7 Flash all 3 of 3; gpt-oss-120b skipped the customer profile tool on 2 alerts and escalated a legitimate traveller. DeepSeek was fastest; none missed fraud or blocked a good customer ([report](evals/reports/gemini-vs-cloudflare.md)) | [0006](docs/decisions/0006-offline-model-and-live-comparison.md) |
+| Framework or my own loop? | A hand-written loop is 285 lines against 923, but has no resumable approval, structured output, parallel tools, tracing or MCP | Strands |
+| One agent or two? | The agent that reads untrusted data cannot act, and the decision agent never carries raw tool data in its context. Not yet measured on the live model: `evals/compare.py` does it in 9 live alerts | Two |
+| Which live model? | Same 3 alerts on four models (11 Nov). DeepSeek, GLM-5.3 and Gemini 3.7 Flash were 3 of 3; gpt-oss-120b skipped a required tool on 2 alerts | DeepSeek |
+| Which fallback and judge, after Cloudflare deprecated GLM-5.3 on 20 Nov? | Llama 3.3 70B escalated all 3 screening alerts, so it is not a fallback, but it works as the judge. Gemini 3.7 Flash was 3 of 3 on 11 Nov and is from another vendor, though often overloaded on the free tier | Gemini fallback, Llama judge |
+| Graph or swarm? | The investigation order is known in advance; a fixed graph is easier to audit | Graph |
+
+Live model screen: [gemini-vs-cloudflare.md](evals/reports/gemini-vs-cloudflare.md).
 
 ## Observability
 
-Set `FRAUD_TRACING=1` and start Phoenix (`docker compose up phoenix`, or `uvx --from arize-phoenix==20.24.0 phoenix serve`); `FRAUD_OTLP_ENDPOINT` points the exporter elsewhere. Traces land in the `fraud-alert-investigator` project. Strands exports one trace per alert: graph nodes, model calls with tokens, tool calls with duration and status. The pipeline adds an `investigate_alert` span with decision and score, code-node spans and a `model_fallback` event when DeepSeek V4.1 Flash falls back to GLM-5.3 Flash. Every run records input and output tokens, cost (prices in [settings.yaml](config/settings.yaml)), latency, tool calls, policy rejections and budget breaches in `metrics`.
+Set `FRAUD_TRACING=1` and start MLflow (`docker compose up mlflow`). Each alert produces one trace: graph nodes, both agents, model calls with tokens, and every tool and MCP call.
+
+- **Linked traces.** The investigation and the approval are separate traces in one MLflow session named after the alert. Every `audit_log` row stores the `trace_id` that wrote it, so a blocked card leads straight to its trace.
+- **Version tags.** Traces carry `fraud.model_id`, `fraud.policy_version`, `fraud.prompt_version` and `fraud.scoring_version`.
+- **Guardrail events.** Each control that fires (`policy_rejected`, `policy_override`, `budget_breached`, `approval_requested`, `analyst_rejected`, `fail_safe` and others) is tagged on the trace, so you can search for every alert where the guard overruled the model.
+- `run_evals.py --mlflow` logs each model's scorecard as an MLflow run with per-trial results.
+
+With tracing off, MLflow is never imported, so the tests stay offline.
+
+## Known limitations
+
+- **Synthetic data.** The scoring rules are tuned on 11 synthetic scenarios. They hold on held-out synthetic cases, but would need recalibrating on labelled real outcomes.
+- **One process.** Paused runs and per-alert locks live in one process (plus session files). Several API replicas would need run state and a compare-and-set claim in a shared database.
+- **The tool boundary is partial.** The tool server is read-only, but the API still writes cases, card blocks and audit rows directly. A full boundary would move actions into their own service with separate credentials. The MCP endpoint has no authentication and relies on the private network.
+- **Injected wording can travel.** The investigator's free-text notes reach the decision agent. They cannot change the score or unlock a decision, but they can colour the report's wording.
+- **Small live samples.** The free quota allows about 15 live alerts a day, so the pull-request smoke test uses 3 and the release gate 15: screens, not proof.
+- **No memory across alerts.** Past cases for the same customer are not used; playbook search is BM25 keyword search.
 
 ## Rollout
 
@@ -177,35 +172,20 @@ Set `FRAUD_TRACING=1` and start Phoenix (`docker compose up phoenix`, or `uvx --
 ## Repository layout
 
 ```text
-config/            settings.yaml (model, budgets, policy), scoring.yaml (weights, bands)
+config/            settings.yaml (model, budgets, policy), scoring.yaml (weights, bands), models.yaml (model registry)
 data/generate.py   seeded synthetic data
 src/fraud_investigator/
   schemas/         Pydantic contracts           tools/        backend, Strands tools, evidence store, playbook
-  scoring/         rules engine, optional model  agents/       investigator, decision, prompts/
+  scoring/         rules engine                  agents/       investigator, decision, prompts/
   hooks/           redaction, budget, scope, evidence, audit, policy guard, approval
   graph.py         Strands Graph and run lifecycle         actions/  idempotent block, case, close
-  models.py        Cloudflare, Gemini, scripted, fallback, record and replay
+  models.py        Cloudflare, Gemini, fallback, record and replay, offline stand-in for tests
   mcp_server/      Model Context Protocol server and client  api/  FastAPI
   baseline/        framework-free loop, single agent         evaluation.py  graders, scorecard, gate
-ui/streamlit_app.py
-evals/             cases, run_evals.py, compare.py, thresholds.yaml, reports/
+  experiments.py   model registry, experiments, comparisons  quality.py     online evaluation
+ui/                analyst console: Alerts and Quality pages
+evals/             cases, run_evals.py, compare.py, thresholds.yaml, reports/, runs/
 tests/             unit and integration
-docs/decisions/    architecture decision records
-docs/diagrams/     runtime flow, evaluation loop, deployment
-docs/images/       screenshots and GIFs used above
-Dockerfile, docker-compose.yml   api, MCP tool server, console, Phoenix
+assets/            screenshots and the demo video used above
+Dockerfile, docker-compose.yml   api, MCP tool server, console, MLflow
 ```
-
-## Differences from the plan
-
-- Scoring weights were retuned and combination patterns added so the scenarios separate ([ADR 0001](docs/decisions/0001-deterministic-scoring.md)).
-- The policy guard's retry happens inside the decision node rather than as a Graph edge; behaviour is the same ([ADR 0004](docs/decisions/0004-graph-orchestration-and-approval.md)).
-- Escalate never needs approval; allow over 5,000 AUD and every block do.
-- Playbook search uses a small BM25 index instead of Chroma or LanceDB, to keep the demo dependency-free; the interface is the same.
-- The MCP SDK is version 2, where FastMCP is called `MCPServer`.
-- The live model runs on Cloudflare Workers AI instead of a local Ollama model, and Gemini is kept for comparisons ([ADR 0006](docs/decisions/0006-offline-model-and-live-comparison.md)).
-
-## Not verified on the build machine
-
-- Live models are tested on small samples only: 3 alerts each on four models (11 November) and on gemini-3.5-flash and flash-lite (31 October). The full 78-case live run and the model-graded judge are still to do.
-- Stretch items (A2A, case memory, streaming, cloud deployment) are not built.

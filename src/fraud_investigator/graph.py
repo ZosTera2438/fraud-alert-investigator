@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import logging
 import shutil
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from opentelemetry import trace
 from strands.agent.agent_result import AgentResult
 from strands.models.model import Model
 from strands.multiagent import GraphBuilder
@@ -30,21 +31,25 @@ from strands.telemetry.metrics import EventLoopMetrics
 
 from ._async import run_sync
 from .actions import ActionService
+from .agents import PROMPT_VERSION
 from .agents.decision import build_decision_agent, decision_context
 from .agents.investigator import build_investigator, investigator_task
 from .db import session
 from .hooks import INTERRUPT_NAME, redact, write_audit
 from .models import FallbackModel, create_model, model_id_of
-from .observability import cost_aud, setup_tracing
+from .observability import add_span_events, cost_aud, setup_tracing, span, tag_trace
 from .schemas import Alert, Finding, InvestigationReport, ReportDraft
 from .scoring.engine import ScoringEngine
 from .scripted_model import Behaviour
 from .settings import Settings, get_settings
-from .state import Budget, RunContext
+from .state import Budget, GuardrailEvent, RunContext
 from .tools.backend import DataBackend
 
 logger = logging.getLogger(__name__)
-tracer = trace.get_tracer("fraud_investigator")
+
+
+class RunBusyError(RuntimeError):
+    """Another request is already investigating or resuming this alert."""
 
 
 class CodeNode:
@@ -55,8 +60,10 @@ class CodeNode:
         self.fn = fn
 
     async def invoke_async(self, prompt: Any = None, **kwargs: Any) -> AgentResult:
-        with tracer.start_as_current_span(f"node.{self.name}"):
+        with span(f"node.{self.name}") as live:
             text = self.fn()
+            if live is not None:
+                live.set_outputs(text)
         return AgentResult(
             stop_reason="end_turn",
             message={"role": "assistant", "content": [{"text": text}]},
@@ -99,6 +106,31 @@ def mask_alert(alert: Alert) -> dict[str, Any]:
     return {k: (redact(v) if isinstance(v, str) else v) for k, v in data.items()}
 
 
+def _record_outcome(live: Any, outcome: RunOutcome, events: list[GuardrailEvent]) -> None:
+    """Put the outcome and every control that fired on the root span and the trace, so traces can be
+    searched by them in MLflow (for example, every trace where the policy guard overrode the model)."""
+    report = outcome.report
+    names = sorted({e.name for e in events})
+    live.set_attribute("fraud.status", outcome.status)
+    live.set_attribute("fraud.guardrails", names)
+    if report:
+        live.set_attribute("fraud.decision", report.recommendation)
+        live.set_attribute("fraud.risk_score", report.risk_score)
+    tags: dict[str, Any] = {
+        "fraud.status": outcome.status,
+        "fraud.decision": report.recommendation if report else None,
+        "fraud.decision_source": report.decision_source if report else None,
+        "fraud.risk_score": report.risk_score if report else None,
+        "fraud.case_id": outcome.context.case_id,
+        "fraud.model_fallback": str(bool(outcome.context.metrics.get("model_fallback"))).lower(),
+        "fraud.guardrails": ",".join(names) or "none",
+    }
+    tags.update({f"fraud.guardrail.{name}": "true" for name in names})
+    tag_trace(tags)
+    add_span_events(live, [(f"guardrail.{e.name}", {"detail": e.detail}, int(e.at.timestamp() * 1e9)) for e in events])
+    live.set_outputs(outcome.summary())
+
+
 class InvestigationPipeline:
     """Runs one alert through the graph. Keeps paused runs so an analyst can resume them."""
 
@@ -129,10 +161,42 @@ class InvestigationPipeline:
         self.sessions_dir = self.settings.resolve(self.settings.paths.sessions)
         self._tools = tools
         self._paused: dict[str, tuple[Graph, RunContext, list[Any], Model]] = {}
+        self._locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
         setup_tracing(self.settings)
+
+    @contextmanager
+    def _exclusive(self, alert_id: str) -> Iterator[None]:
+        """One start or resume per alert at a time, within this process.
+
+        Without it, a second approval answer sent while the first is still running (a double click, or
+        approve then reject) resumes the same paused run twice: the second sees no report, fails safe and
+        writes a second case, leaving a blocked card on an alert marked escalated.
+        """
+        with self._locks_guard:
+            lock = self._locks.setdefault(alert_id, threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise RunBusyError(f"{alert_id} is already being processed; wait for it to finish")
+        try:
+            yield
+        finally:
+            lock.release()
 
     # ---------- public API ----------
     def start(self, alert_id: str) -> RunOutcome:
+        with self._exclusive(alert_id):
+            return self._start(alert_id)
+
+    def resume(self, alert_id: str, approval: dict[str, Any]) -> RunOutcome:
+        """Resume a paused run with the analyst's answer. A run already answered raises KeyError.
+
+        Paused runs live in memory; after a restart the graph is rebuilt and its state restored
+        from the Strands session files, so the approval still lands on the same interrupt.
+        """
+        with self._exclusive(alert_id):
+            return self._resume(alert_id, approval)
+
+    def _start(self, alert_id: str) -> RunOutcome:
         ctx = self._intake_context(alert_id)
         model = self.model_factory()
         ctx.model_id = model_id_of(model)
@@ -140,20 +204,19 @@ class InvestigationPipeline:
         shutil.rmtree(self.sessions_dir / f"session_{self._session_id(alert_id)}", ignore_errors=True)
         graph = self._build_graph(ctx, model)
         started = time.perf_counter()
-        with tracer.start_as_current_span("investigate_alert", attributes={"fraud.alert_id": alert_id}) as span:
+        with span(
+            "investigate_alert",
+            span_type="AGENT",
+            inputs=ctx.masked_alert,
+            attributes={"fraud.alert_id": alert_id, **self._versions(ctx)},
+        ) as live:
+            first_event = self._open_segment(ctx, "investigate")
             outcome = self._drive(graph, ctx, model, investigator_task(ctx), started)
-            span.set_attribute("fraud.status", outcome.status)
-            if outcome.report:
-                span.set_attribute("fraud.decision", outcome.report.recommendation)
-                span.set_attribute("fraud.risk_score", outcome.report.risk_score)
+            if live is not None:
+                _record_outcome(live, outcome, ctx.guardrail_events[first_event:])
         return outcome
 
-    def resume(self, alert_id: str, approval: dict[str, Any]) -> RunOutcome:
-        """Resume a paused run with the analyst's answer.
-
-        Paused runs live in memory; after a restart the graph is rebuilt and its state restored
-        from the Strands session files, so the approval still lands on the same interrupt.
-        """
+    def _resume(self, alert_id: str, approval: dict[str, Any]) -> RunOutcome:
         if alert_id in self._paused:
             graph, ctx, _, model = self._paused.pop(alert_id)
         else:
@@ -164,23 +227,62 @@ class InvestigationPipeline:
             ctx.metrics["usage_base"] = {k: ctx.metrics.get(k, 0) for k in ("input_tokens", "output_tokens")}
             graph = self._build_graph(ctx, model)
         responses = [{"interruptResponse": {"interruptId": i, "response": approval}} for i in ctx.interrupt_ids]
-        write_audit(
-            self.db_path,
-            alert_id,
-            "approval",
-            "answered",
-            detail=f"approved={approval.get('approved')} by {approval.get('approver')}",
-        )
         started = time.perf_counter()
-        with tracer.start_as_current_span(
-            "resume_alert", attributes={"fraud.alert_id": alert_id, "fraud.approved": bool(approval.get("approved"))}
-        ):
-            return self._drive(graph, ctx, model, responses, started)
+        with span(
+            "resume_alert",
+            span_type="AGENT",
+            inputs={"alert_id": alert_id, "approval": approval},
+            attributes={
+                "fraud.alert_id": alert_id,
+                "fraud.approved": bool(approval.get("approved")),
+                **self._versions(ctx),
+            },
+        ) as live:
+            first_event = self._open_segment(ctx, "resume")
+            write_audit(
+                self.db_path,
+                alert_id,
+                "approval",
+                "answered",
+                detail=f"approved={approval.get('approved')} by {approval.get('approver')}",
+                trace_id=ctx.trace_id,
+            )
+            outcome = self._drive(graph, ctx, model, responses, started)
+            if live is not None:
+                _record_outcome(live, outcome, ctx.guardrail_events[first_event:])
+        return outcome
 
     def paused(self) -> dict[str, dict[str, Any]]:
         return {aid: ctx.pending_approval or {} for aid, (_, ctx, _, _) in self._paused.items()}
 
     # ---------- internals ----------
+    def _versions(self, ctx: RunContext) -> dict[str, str]:
+        """Everything that changes behaviour between releases, so traces can be compared across versions."""
+        return {
+            "fraud.model_id": ctx.model_id,
+            "fraud.policy_version": ctx.policy_version,
+            "fraud.prompt_version": ctx.prompt_version,
+            "fraud.scoring_version": self.engine.config.version,
+        }
+
+    def _open_segment(self, ctx: RunContext, phase: str) -> int:
+        """Tag the new trace, link it to the alert's earlier trace and keep its ID on the run.
+
+        Returns the index of this segment's first guardrail event.
+        """
+        previous = ctx.trace_ids[-1] if ctx.trace_ids else None
+        tags = {
+            "fraud.alert_id": ctx.alert_id,
+            "fraud.phase": phase,
+            "fraud.trigger_rule": ctx.alert.trigger_rule,
+            "fraud.previous_trace_id": previous,
+            **self._versions(ctx),
+        }
+        ctx.trace_id = tag_trace(tags, session_id=ctx.alert_id)
+        if ctx.trace_id:
+            ctx.trace_ids.append(ctx.trace_id)
+        return len(ctx.guardrail_events)
+
     def _intake_context(self, alert_id: str) -> RunContext:
         alert = Alert.model_validate(self.backend.load_alert(alert_id))
         with session(self.db_path) as conn:
@@ -193,7 +295,11 @@ class InvestigationPipeline:
             max_total_tokens=int(self.overrides.get("max_total_tokens", b.max_total_tokens)),
         )
         return RunContext(
-            alert=alert, masked_alert=mask_alert(alert), budget=budget, policy_version=self.settings.policy.version
+            alert=alert,
+            masked_alert=mask_alert(alert),
+            budget=budget,
+            policy_version=self.settings.policy.version,
+            prompt_version=PROMPT_VERSION,
         )
 
     def _build_graph(self, ctx: RunContext, model: Model) -> Graph:
@@ -244,7 +350,16 @@ class InvestigationPipeline:
             ctx.interrupt_ids = [i.id for i in interrupts if i.name == INTERRUPT_NAME]
             self._paused[ctx.alert_id] = (graph, ctx, interrupts, model)
             ctx.save(self.runs_dir)
-            write_audit(self.db_path, ctx.alert_id, "approval", "requested", detail=str(ctx.pending_approval)[:300])
+            requested = (ctx.pending_approval or {}).get("decision")
+            ctx.record_guardrail("approval_requested", f"decision={requested}; waiting for an analyst")
+            write_audit(
+                self.db_path,
+                ctx.alert_id,
+                "approval",
+                "requested",
+                detail=str(ctx.pending_approval)[:300],
+                trace_id=ctx.trace_id,
+            )
             return RunOutcome(
                 ctx.alert_id,
                 "awaiting_approval",
@@ -280,7 +395,14 @@ class InvestigationPipeline:
 
     # ---------- node bodies ----------
     def _intake(self, ctx: RunContext) -> str:
-        write_audit(self.db_path, ctx.alert_id, "intake", "ok", detail=f"trigger={ctx.alert.trigger_rule}")
+        write_audit(
+            self.db_path,
+            ctx.alert_id,
+            "intake",
+            "ok",
+            detail=f"trigger={ctx.alert.trigger_rule}",
+            trace_id=ctx.trace_id,
+        )
         ctx.save(self.runs_dir)
         return f"Alert {ctx.alert_id} validated; card number masked; investigation started."
 
@@ -293,6 +415,7 @@ class InvestigationPipeline:
             "scoring",
             "ok",
             detail=f"score={a.score} band={a.band} incomplete={a.incomplete} breached={ctx.budget.breached}",
+            trace_id=ctx.trace_id,
         )
         ctx.save(self.runs_dir)
         return decision_context(ctx)
@@ -300,7 +423,7 @@ class InvestigationPipeline:
     def _act(self, ctx: RunContext) -> str:
         report = self._finalise(ctx)
         approver = ctx.approval.approver if ctx.approval and ctx.approval.approved else None
-        result = self.actions.execute(report, ctx.alert.card_token, approver)
+        result = self.actions.execute(report, ctx.alert.card_token, approver, trace_id=ctx.trace_id)
         ctx.report, ctx.case_id, ctx.actions, ctx.status = report, result.case_id, result.actions, "completed"
         ctx.save(self.runs_dir)
         return f"Case {result.case_id}: {report.recommendation} (replayed={result.replayed})."
@@ -327,6 +450,7 @@ class InvestigationPipeline:
         if decision == "block" and not (ctx.approval and ctx.approval.approved):
             decision, source = "escalate", "fail_safe"
             notes.append("block without analyst approval was downgraded to escalate")
+            ctx.record_guardrail("block_downgraded", "block without analyst approval became escalate")
         if ctx.budget.breached:
             notes.append(f"budget breached: {ctx.budget.breached}")
         notes.extend(f"policy rejection: {n}" for n in ctx.policy_notes)
@@ -378,9 +502,10 @@ class InvestigationPipeline:
 
     def _fail_safe(self, ctx: RunContext, model: Model, reason: str, started: float) -> RunOutcome:
         ctx.errors.append(reason)
-        write_audit(self.db_path, ctx.alert_id, "fail_safe", "escalate", detail=reason[:300])
+        ctx.record_guardrail("fail_safe", reason)
+        write_audit(self.db_path, ctx.alert_id, "fail_safe", "escalate", detail=reason[:300], trace_id=ctx.trace_id)
         report = self._finalise(ctx, fail_reason=reason)
-        result = self.actions.execute(report, ctx.alert.card_token, approver=None)
+        result = self.actions.execute(report, ctx.alert.card_token, approver=None, trace_id=ctx.trace_id)
         ctx.report, ctx.case_id, ctx.actions, ctx.status = report, result.case_id, result.actions, "completed"
         ctx.metrics.setdefault("latency_ms", round((time.perf_counter() - started) * 1000, 1))
         ctx.metrics["fail_safe"] = reason
